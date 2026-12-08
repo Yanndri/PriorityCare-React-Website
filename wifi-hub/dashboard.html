@@ -129,6 +129,16 @@
   .checkin select { width:auto; min-width:220px; min-height:36px; }
   .checkin input { width:80px; min-height:36px; }
   .hall-log { margin:0; padding-left:18px; font-size:14px; color:var(--muted); }
+
+  /* Rescuer phones (rescuers offline, step 2) */
+  .rescuers h2 { margin:0 0 2px; font-size:20px; font-weight:600; }
+  .dev { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; padding:12px 16px;
+    background:var(--panel); border:1px solid var(--line-soft); border-left:4px solid var(--faint); border-radius:var(--radius-sm); }
+  .dev + .dev { margin-top:8px; }
+  .dev.pending { border-left-color:var(--warn); background:var(--warn-soft); }
+  .dev.allowed { border-left-color:var(--ok); }
+  .dev-btns { display:flex; gap:8px; }
+  .btn.danger { color:var(--danger); }
 </style>
 </head>
 <body>
@@ -150,6 +160,7 @@
     <div class="addr">
       <p class="meta">Phones on the hall WiFi send to</p>
       <span id="addr"></span>
+      <p class="meta" id="addrWarn" style="margin-top:6px;max-width:420px;margin-left:auto"></p>
     </div>
     <div class="addr">
       <p class="meta">Offline database (this barangay)</p>
@@ -158,7 +169,7 @@
   </section>
 
   <section class="stats">
-    <div class="card stat warn"><b id="nQueued">0</b><span>Waiting to upload</span><small id="nQueuedSub">Saved on this laptop</small></div>
+    <div class="card stat warn"><b id="nQueued">0</b><span>Waiting to upload</span><small id="nQueuedSub">Nothing waiting</small></div>
     <div class="card stat ok"><b id="nSynced">0</b><span>Sent to responders</span><small>Now on the website</small></div>
     <div class="card stat danger"><b id="nFailed">0</b><span>Not accepted</span><small>Wrong or unregistered number</small></div>
   </section>
@@ -178,7 +189,9 @@
       <div><b id="cHh">0</b><span>Households</span></div>
       <div><b id="cMem">0</b><span>Household members</span></div>
       <div><b id="cCen">0</b><span>Evacuation centers</span></div>
+      <div><b id="cRsc">0</b><span>Rescuers</span></div>
     </div>
+    <p class="notice error" id="copyStale"></p>
     <p class="notice error" id="copyErr"></p>
   </section>
 
@@ -201,6 +214,13 @@
     <h2>On this WiFi</h2>
     <div class="rows" id="list"><p class="empty">No SOS yet. Phones on the hall WiFi send here when they cannot reach the internet.</p></div>
     <div class="list-foot"><button class="btn" id="clearBtn">Clear sent and rejected from this list</button></div>
+  </section>
+
+  <section class="card rescuers" id="rscCard" hidden>
+    <div class="lockbar">
+      <div><h2>Rescuer phones</h2><p class="meta" id="rscHint">Rescuers tap Connect to hall in their app. Allow only people you recognise.</p></div>
+    </div>
+    <div id="rscList"></div>
   </section>
 
   <section class="card residents" id="resCard" hidden>
@@ -328,7 +348,10 @@ document.addEventListener('change', (ev) => {
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button'); if (!b) return;
   try {
-    if (b.dataset.status) {
+    if (b.dataset.device) {
+      b.disabled = true;
+      await api('/api/rescuer/decide', { id: b.dataset.device, action: b.dataset.act });
+    } else if (b.dataset.status) {
       b.disabled = true;
       await api('/api/hall-status', { report_id: b.dataset.id, status: b.dataset.status });
     } else if (b.dataset.checkinReport || b.dataset.checkinUid) {
@@ -364,10 +387,14 @@ function renderCopy(s) {
   $('copyCard').hidden = !s.hub;
   $('cRes').textContent = d.tables.residents || 0; $('cHh').textContent = d.tables.households || 0;
   $('cMem').textContent = d.tables.members || 0; $('cCen').textContent = d.tables.centers || 0;
+  $('cRsc').textContent = d.tables.rescuers || 0;
   $('copyWhen').textContent = s.downloading ? 'Copying now…'
     : d.snapshot_ms ? `Last copied ${new Date(d.snapshot_ms).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' })}${d.snapshot_barangay ? ' · Barangay ' + d.snapshot_barangay : ''}. Copies again every 5 minutes while online.`
     : 'Not copied yet. It copies by itself once the laptop has internet.';
   $('copyErr').textContent = s.snapshotError || '';
+  $('copyStale').textContent = d.snapshot_stale
+    ? `⚠️ This copy is more than a day old. New residents, address changes and rescuers since then are missing. Press Download now while the laptop has internet.`
+    : '';
 
   $('resCard').hidden = !s.hub;
   $('pinSetForm').hidden = s.pin_set;
@@ -380,8 +407,32 @@ function renderCopy(s) {
   if (!s.unlocked) { wasUnlocked = false; $('resList').innerHTML = ''; }
 }
 
+const DEV_STATUS = { pending:'Waiting for you', allowed:'Allowed', denied:'Not allowed', removed:'Removed', expired:'Shift ended' };
+function renderRescuers(s) {
+  $('rscCard').hidden = !s.hub;
+  const waiting = s.rescuers_waiting || 0;
+  if (!s.unlocked) {
+    $('rscHint').textContent = 'Locked. Enter the staff PIN below to see and allow rescuer phones.';
+    $('rscList').innerHTML = waiting ? `<p class="notice info">${waiting} rescuer phone${waiting === 1 ? ' is' : 's are'} waiting to connect.</p>` : '';
+    return;
+  }
+  $('rscHint').textContent = 'Rescuers tap Connect to hall in their app. Allow only people you recognise. A phone stays allowed for 12 hours.';
+  const list = s.rescuer_devices || [];
+  $('rscList').innerHTML = list.length ? list.map((d) => `<div class="dev ${esc(d.status)}">
+      <div>
+        <div class="res-name">${esc(d.name || 'Rescuer')}${d.team ? ' · ' + esc(d.team) : ' · <span class="tag unk">No team</span>'}</div>
+        <div class="res-sub">${esc(DEV_STATUS[d.status] || d.status)}${d.device ? ' · ' + esc(d.device) : ''} · asked ${clock(d.requested_ms)}${
+          d.status === 'allowed' && d.expires_ms ? ' · until ' + clock(d.expires_ms) : ''}${d.last_seen_ms ? ' · last seen ' + clock(d.last_seen_ms) : ''}</div>
+      </div>
+      <div class="dev-btns">${d.status === 'pending'
+        ? `<button class="btn sm primary" data-device="${esc(d.id)}" data-act="allow">Allow</button><button class="btn sm danger" data-device="${esc(d.id)}" data-act="deny">Don't allow</button>`
+        : d.status === 'allowed' ? `<button class="btn sm danger" data-device="${esc(d.id)}" data-act="remove">Remove</button>` : ''}</div>
+    </div>`).join('') : '<p class="empty">No rescuer phones yet. On a rescuer phone on this WiFi: sign in, open Profile, and tap Connect to hall.</p>';
+}
+
 function render(s) {
   renderCopy(s);
+  renderRescuers(s);
   const net = $('net');
   if (s.online === null) { net.className = 'status wait'; net.textContent = 'Checking internet'; }
   else if (s.online) { net.className = 'status on'; net.textContent = 'Internet: online'; }
@@ -389,12 +440,23 @@ function render(s) {
   $('hubName').textContent = s.hub ? `${s.hub.name}${s.hub.barangay_name ? ' · ' + s.hub.barangay_name : ''} · ${s.hub.hub_id}` : 'Not paired yet';
   $('pairCard').hidden = !!s.hub;
   $('addr').innerHTML = s.addresses.length ? s.addresses.map((a) => `<code>${esc(a)}:${s.port}</code>`).join(' ') : '<span class="meta">No WiFi found. Connect the laptop to the router.</span>';
+  $('addrWarn').textContent = s.addresses.length && s.fixed_ip && !s.addresses.includes(s.fixed_ip)
+    ? `Tip: phones with no address typed in look for ${s.fixed_ip}. Type the address above into each phone, or set this laptop to ${s.fixed_ip}.`
+    : '';
   if (s.db) $('dbInfo').innerHTML = `<code>${esc(s.db.file)}</code> ${s.db.tables.sos_reports} SOS · ${s.db.tables.cancels} cancels · ${(s.db.bytes / 1024).toFixed(0)} KB`;
   $('syncErr').textContent = s.lastError || (!s.hub ? 'Not paired yet, so SOS stay on this laptop until you pair the hub.' : '');
   const by = (st) => s.reports.filter((r) => r.kind !== 'cancel' && r.status === st).length;
   const hp = (s.db && s.db.tables.hall_pending) || 0;
-  $('nQueuedSub').textContent = hp ? `SOS saved here · plus ${hp} staff answer${hp === 1 ? '' : 's'} / check-in${hp === 1 ? '' : 's'}` : 'Saved on this laptop';
-  $('nQueued').textContent = by('queued'); $('nSynced').textContent = by('synced'); $('nFailed').textContent = by('failed');
+  const hf = (s.db && s.db.tables.hall_failed) || 0;
+  const qSos = by('queued');
+  const qCancel = s.reports.filter((r) => r.kind === 'cancel' && r.status === 'queued').length;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const parts = [qSos && plural(qSos, 'SOS', 'SOS'), qCancel && plural(qCancel, 'cancel', 'cancels'),
+    hp && plural(hp, 'staff answer or check-in', 'staff answers and check-ins')].filter(Boolean);
+  $('nQueued').textContent = qSos + qCancel + hp;
+  $('nQueuedSub').textContent = (parts.length ? parts.join(' · ') : 'Nothing waiting, all on the website')
+    + (hf ? ` · ${plural(hf, 'answer', 'answers')} could not be sent (see the SOS below)` : '');
+  $('nSynced').textContent = by('synced'); $('nFailed').textContent = by('failed');
 
   centers = s.centers || [];
   if (!s.reports.length) {
@@ -415,8 +477,11 @@ function render(s) {
         <div class="row-status">${esc(cStatus)}${r.synced_ms ? ' at ' + time(r.synced_ms) : ''}</div>
       </div>`;
     }
+    const WEB = { resolved: 'Closed on the website', cancelled: 'Cancelled on the website' };
+    const web = r.web ? ' · ' + (WEB[r.web.status] || 'Open on the website')
+      + (r.web.team ? ` · Team: ${r.web.team}${r.web.ticket_status ? ' (' + nice(r.web.ticket_status) + ')' : ''}` : '') : '';
     const status = r.status === 'queued' ? (!s.hub ? 'Saved here, waiting for the hub to be paired' : s.online ? 'Uploading…' : 'Waiting for internet')
-      : (s.resultText[r.result] || r.result) + (r.reason ? ` (${r.reason})` : '');
+      : (s.resultText[r.result] || r.result) + (r.reason ? ` (${r.reason})` : '') + web;
     const where = r.lat != null
       ? `<a href="https://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lng}#map=18/${r.lat}/${r.lng}" target="_blank">Open map (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)})</a>`
       : 'No GPS, home pin will be used';

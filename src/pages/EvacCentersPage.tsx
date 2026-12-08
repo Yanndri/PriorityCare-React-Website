@@ -180,10 +180,13 @@ export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBaran
 
       {g !== 'closed' && <section className="ec-people" aria-label="People staying here">
         <div className="ec-people-head">
-          <strong>People staying here ({headcount(people)})</strong>
+          <strong>People staying here ({Math.max(c.occupied, headcount(people))})</strong>
           {people.length > 0 && <input type="search" placeholder="Search by name or barangay…" aria-label="Search people in this center" value={peopleQuery} onChange={(e) => setPeopleQuery(e.target.value)} />}
         </div>
-        {people.length === 0 ? <p className="dispatch-muted op-empty">No one is checked in here yet.</p>
+        {c.occupied > headcount(people) && <p className="dispatch-muted">
+          {people.length ? `${c.occupied - headcount(people)} more` : `${c.occupied} ${c.occupied === 1 ? 'person' : 'people'}`} from other barangays.
+          Only their own barangay sees their names.</p>}
+        {people.length === 0 ? (c.occupied > 0 ? null : <p className="dispatch-muted op-empty">No one is checked in here yet.</p>)
           : listed.length === 0 ? <p className="dispatch-muted op-empty">No one here matches "{peopleQuery.trim()}".</p>
           : <div className="ec-table-wrap"><table className="ec-table">
             <thead><tr><th>Name</th><th>From</th><th>How they came</th><th>Since</th>{canEdit && <th><span className="visually-hidden">Actions</span></th>}</tr></thead>

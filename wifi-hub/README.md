@@ -36,18 +36,21 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    - `supabase/migrations/20261203_01_wifi_hub_cancel.sql`: cancels through the hub
    - `supabase/migrations/20261208_01_hub_snapshot.sql`: `hub_snapshot`, the copy of the barangay (read only)
    - `supabase/migrations/20261208_02_hub_actions.sql`: `hub_actions`, `hub_actions_sync`, staff answers and check-ins
+   - `20261208_03` to `_05`: check-ins on "Who has evacuated", "entered by" the pairing admin, Rescued closes the SOS
+   - `20261208_06_hub_snapshot_rescuers.sql`: the copy also carries the barangay's rescue teams and rescuers
+   - `20261208_07_hub_alert_status.sql`: `hub_alert_status`, so the hub learns when the website closes,
+     cancels or sends a team to an SOS it uploaded
 2. **Router.** The SIM is already inside (behind a sealed cover; leave it closed). Power the router on.
    Load the SIM or use a promo in the Globe At Home app when you want the router itself to have
    internet. Use the WiFi name and key printed on the router's label. Do not write the key in this repo.
 3. **Laptop.** Install Node 22.13 or newer (it has SQLite built in). Connect the laptop to the router's
    WiFi. In Windows, set that WiFi to a **Private** network so phones can reach the laptop, and allow
    Node through the firewall when Windows asks.
-4. **Start the hub.** From the website repo folder (cmd or PowerShell):
-   ```
-   node wifi-hub/server.mjs
-   ```
-   It prints the address phones should use, such as `http://192.168.254.107:8787`.
-   Open `http://localhost:8787` on the laptop to see the hub screen.
+4. **Start the hub.** Double-click `wifi-hub/start-hub.bat`. It opens the hub screen
+   (`http://localhost:8787`) and starts the hub again by itself if it stops. Or, from the website repo
+   folder in cmd: `node wifi-hub/server.mjs`.
+   To start it every time the laptop turns on (after a power cut): press Win+R, type `shell:startup`,
+   press Enter, and put a shortcut to `start-hub.bat` in the folder that opens.
 5. **Pair the hub (needs internet, once).** Sign in with a barangay admin or super admin account,
    load the barangays, pick one and press **Pair hub**. The password is not saved; the hub keeps only
    its own id and secret in `wifi-hub/data/hub.json` (ignored by git).
@@ -57,13 +60,30 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    then go back to the router's WiFi: the copy stays.
 7. **Staff PIN.** In the Residents card, set a PIN of 4 to 8 numbers. Only someone with the PIN sees
    the residents list, who sent each SOS, and the 🚑 / ✅ / check-in buttons.
-8. **Phones.** Connect each phone to the router's WiFi. In the app, open **Profile**, scroll to
-   **Barangay WiFi hub**, type the address from step 4 and press **Save & test**. It should say
-   "Connected". (Or put `EXPO_PUBLIC_LOCAL_HUB_URL=http://...` in the app's `.env` before starting Expo.)
+8. **Fixed address (once).** The app looks for the hub at `http://192.168.254.100:8787` by default, so
+   residents type nothing. Make the router always give the laptop that address:
+   1. On the laptop, open `http://192.168.254.254` and sign in to the router (password on its label).
+   2. Find the DHCP or LAN settings and the list of connected devices.
+   3. Add a reservation (it may be called "static IP" or "address binding") for this laptop with the
+      address `192.168.254.100`, and save.
+   4. Turn the laptop's WiFi off and on. The hub screen should show `192.168.254.100:8787` and no red
+      warning under it.
+   If you cannot reserve it, set `HUB_FIXED_IP=...` in `wifi-hub/.env` to the laptop's address and type
+   that address into each phone instead.
+9. **Phones.** Connect each phone to the router's WiFi. In the app, open **Profile**, scroll to
+   **Barangay WiFi hub** and press **Save & test**. It should say "Connected". Only type an address if
+   the hall uses a different one.
 
-The laptop's address can change when the router restarts. If phones stop reaching it, check the
-address on the hub screen and update it in the app. To stop that, reserve the laptop's address in
-the router's admin page (DHCP reservation).
+## Rescuer phones (rescuers offline, in progress)
+
+Rescuers use the hall hub too. A rescuer phone must be **allowed by the hall** first:
+1. On the rescuer's phone (signed in as a rescuer, on the hall WiFi): **Profile → Barangay hall WiFi hub**,
+   type the hub address, **Save & test**, then **Connect to hall**. It says "Waiting for the hall…".
+2. On the laptop (unlocked with the staff PIN): the **Rescuer phones** card shows the name and team.
+   Press **Allow**. The phone says "Connected to the hall" within 5 seconds. It stays allowed for 12 hours;
+   **Remove** stops it at once.
+Only rescuers on the barangay's copied list can ask (accounts that are active, assigned to this barangay
+or in one of its teams). Next steps: the hall SOS list, claim, field updates, team position, upload as tickets.
 
 ## Classroom demo (about 8 minutes)
 
@@ -110,6 +130,12 @@ the order they happened, so the cancel closes the old SOS and the new one stays 
   shift on that browser, and 5 wrong PINs lock it for 30 seconds.
 - The offline copy is read only and replaced by a fresh copy from Supabase. Staff only ADD records
   (answers, check-ins), never edit residents, so nothing can clash when it syncs.
+- A new copy that looks broken (missing lists, or no residents when the laptop has some) is refused,
+  and the old copy is kept. The hub screen and rescuer phones warn when the copy is over a day old.
+- A staff answer whose SOS never reached the website (canceled first, or cleared) is marked "not sent"
+  instead of retrying forever.
+- Once uploaded, the hub asks the website what happened to each SOS for a day. An SOS closed or
+  cancelled on the website leaves the rescuer list, and the team on it shows on the hub screen.
 
 ## Files
 
