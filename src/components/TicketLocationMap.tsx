@@ -2,6 +2,8 @@ import { useEffect } from 'react'
 import L from 'leaflet'
 import { CircleMarker, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet'
 import { CORDOVA_CENTER, CORDOVA_MAP_LIMITS, MUNICIPAL_ZOOM, inCordovaBox } from '../lib/barangayCenters'
+import { DisasterEventMarkers } from './DisasterEventMarkers'
+import { HazardPinsLayer } from './HazardPinsLayer'
 
 // Where the unit should go, on a map.
 // - From an SOS with a location: the SOS pin is fixed and the map does not move. It frames the
@@ -75,6 +77,9 @@ export function TicketLocationMap({ latitude, longitude, home, fixed = false, on
         <MapContainer key={locked ? `${latitude},${longitude}` : 'pick'} {...(locked ? {} : CORDOVA_MAP_LIMITS)} {...view} {...still}
           style={{ width: '100%', height: '100%' }}>
           <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          {/* Same layers as the Geo Map: active disasters and open hazard reports, for context. */}
+          <DisasterEventMarkers />
+          <HazardPinsLayer />
           {!locked && <ClickToPlace onPlace={place} />}
           {!locked && <KeepInView point={point} />}
           {home && (
@@ -94,6 +99,7 @@ export function TicketLocationMap({ latitude, longitude, home, fixed = false, on
       <p className="facility-picker-legend">
         {point && <span><i className="legend-sos" /> {fixed ? 'SOS location' : 'Go here'}</span>}
         {home && <span><i className="legend-home" /> Registered home{away != null && away > 50 ? ` (${away >= 1000 ? `${(away / 1000).toFixed(1)} km` : `${Math.round(away)} m`} from the ${fixed ? 'SOS' : 'pin'})` : ''}</span>}
+        <span className="dispatch-muted">Large circles: active disasters. Yellow dots: hazard reports (solid red edge = confirmed).</span>
         {point && <span className="dispatch-muted">{point[0].toFixed(5)}, {point[1].toFixed(5)}</span>}
       </p>
     </div>

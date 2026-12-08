@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PriorityCare WiFi hub</title>
+<link rel="icon" href="/logo.png">
+<style>
+  /* Same look as the PriorityCare website (src/styles/theme.css). */
+  :root {
+    --ink:#1f2937; --ink-2:#374151; --muted:#4b5563; --faint:#6b7280;
+    --paper:#ffffff; --page:#f3f5f8; --panel:#f6f7f9; --panel-2:#eceff3;
+    --line:#d6dbe1; --line-soft:#e7eaee;
+    --accent:#1d4ed8; --accent-hover:#1e40af; --accent-soft:#e8efff;
+    --ok:#15803d; --ok-soft:#e7f6ec; --warn:#b45309; --warn-soft:#fef4e2; --danger:#c81e1e; --danger-soft:#fdecec;
+    --radius:10px; --radius-sm:8px;
+    --shadow:0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+    --font:'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; background:var(--page); color:var(--ink); font-family:var(--font); font-size:16px; line-height:1.5; -webkit-font-smoothing:antialiased; }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+
+  /* Header */
+  .app-header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:16px; height:64px; padding:0 24px 0 0;
+    background:var(--paper); border-bottom:1px solid var(--line); box-shadow:var(--shadow); }
+  .header-brand { display:flex; align-items:center; gap:12px; padding:0 22px; }
+  .header-brand img { width:34px; height:34px; object-fit:contain; }
+  .brand-name { display:block; font-size:19px; font-weight:700; line-height:1.2; }
+  .header-eyebrow { display:block; font-size:12px; color:var(--muted); }
+  .status { display:inline-flex; align-items:center; gap:8px; margin-left:auto; padding:6px 12px; border-radius:999px; font-size:14px; font-weight:600; border:1px solid; }
+  .status::before { content:""; width:9px; height:9px; border-radius:50%; background:currentColor; }
+  .status.on { background:var(--ok-soft); color:var(--ok); border-color:#bfe3cb; }
+  .status.off { background:var(--danger-soft); color:var(--danger); border-color:#f5c2c2; }
+  .status.wait { background:var(--warn-soft); color:var(--warn); border-color:#f6d9a8; }
+
+  /* Buttons */
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:40px; padding:0 16px; border:1px solid var(--line);
+    border-radius:var(--radius-sm); background:var(--paper); color:var(--ink); font:inherit; font-size:15px; font-weight:600; cursor:pointer; }
+  .btn:hover { background:var(--panel-2); }
+  .btn:disabled { opacity:.6; cursor:default; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; min-height:44px; padding:0 20px; }
+  .btn.primary:hover { background:var(--accent-hover); }
+
+  /* Page */
+  main { max-width:1140px; margin:0 auto; padding:28px 36px 48px; display:grid; gap:24px; }
+  .card { background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:20px 24px; }
+  .meta { font-size:13px; font-weight:600; color:var(--muted); margin:0; }
+  .scope-card { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+  .scope-card strong { display:block; font-size:19px; font-weight:700; }
+  .addr { text-align:right; }
+  .addr code { display:inline-block; margin-top:2px; padding:4px 10px; border-radius:var(--radius-sm); background:var(--accent-soft); color:var(--accent);
+    font-family:var(--font); font-size:17px; font-weight:700; }
+
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:18px; }
+  .stat { padding:22px 22px 20px; }
+  .stat b { display:block; font-size:38px; line-height:1.1; font-weight:700; }
+  .stat span { display:block; margin-top:6px; font-weight:600; color:var(--ink-2); }
+  .stat small { display:block; font-size:14px; font-weight:600; color:var(--muted); }
+  .stat.warn b { color:var(--warn); } .stat.ok b { color:var(--ok); } .stat.danger b { color:var(--danger); }
+
+  .section-head h1 { margin:0; font-size:32px; font-weight:700; }
+  .notice { margin:0; padding:12px 16px; border-radius:var(--radius-sm); font-weight:600; }
+  .notice.error { background:var(--danger-soft); color:var(--danger); }
+  .notice.info { background:var(--warn-soft); color:var(--warn); }
+  .notice:empty { display:none; }
+
+  /* SOS list: same rows as the website's "To do" list */
+  .list h2 { margin:0 0 14px; font-size:20px; font-weight:600; }
+  .rows { display:grid; gap:10px; }
+  .row { display:grid; gap:4px; padding:14px 20px 14px 22px; background:var(--panel); border:1px solid var(--line-soft); border-left:4px solid var(--danger); border-radius:2px; }
+  .row.synced { border-left-color:var(--ok); } .row.failed { border-left-color:var(--faint); }
+  .row.cancel, .row.canceled { border-left-color:var(--warn); } .row.cancel .row-status, .row.canceled .row-status { color:var(--warn); }
+  .row-top { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  .row-title { font-weight:700; font-size:17px; }
+  .row-time { color:var(--muted); font-size:14px; font-weight:600; }
+  .row-detail { color:var(--ink-2); }
+  .row-detail a { color:var(--accent); font-weight:600; text-decoration:none; } .row-detail a:hover { text-decoration:underline; }
+  .row-note { color:var(--muted); }
+  .row-status { font-size:14px; font-weight:700; color:var(--danger); }
+  .row.synced .row-status { color:var(--ok); } .row.failed .row-status { color:var(--faint); }
+  .empty { margin:0; padding:18px 20px; background:var(--panel); border-radius:var(--radius-sm); color:var(--muted); }
+  .list-foot { margin-top:16px; }
+  .new { animation:flash 2.5s ease-out; } @keyframes flash { from { background:var(--danger-soft); } to { background:var(--panel); } }
+
+  /* Pair form */
+  .pair h2 { margin:0 0 4px; font-size:20px; font-weight:600; }
+  .pair > p { margin:0 0 16px; color:var(--muted); }
+  form { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; align-items:end; }
+  label { display:grid; gap:6px; font-size:14px; font-weight:600; color:var(--ink-2); }
+  input, select { font:inherit; min-height:44px; padding:0 12px; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--paper); color:var(--ink); width:100%; }
+  .pair .notice { margin-top:14px; }
+
+  /* Offline barangay copy + residents */
+  .copy-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+  .copy-head h2, .residents h2 { margin:0 0 2px; font-size:20px; font-weight:600; }
+  .copy-head p { margin:0; color:var(--muted); }
+  .copy-nums { display:flex; gap:28px; flex-wrap:wrap; margin-top:14px; }
+  .copy-nums b { display:block; font-size:26px; line-height:1.1; }
+  .copy-nums span { font-size:14px; font-weight:600; color:var(--muted); }
+  .copy-card .notice { margin-top:14px; }
+  .lockbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+  .lockbar input { max-width:260px; }
+  .inline-form { display:flex; gap:10px; flex-wrap:wrap; align-items:end; grid-template-columns:none; }
+  .inline-form label { min-width:160px; }
+  #resList { max-height:520px; overflow:auto; }
+  .res { padding:12px 16px; background:var(--panel); border:1px solid var(--line-soft); border-radius:var(--radius-sm); }
+  .res + .res { margin-top:8px; }
+  .res-name { font-weight:700; }
+  .res-sub { color:var(--ink-2); font-size:15px; }
+  .members { margin:6px 0 0; padding-left:18px; color:var(--ink-2); font-size:14px; }
+  .tag { display:inline-block; margin-left:6px; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:700; vertical-align:middle; }
+  .tag.need { background:var(--danger-soft); color:var(--danger); }
+  .tag.unk { background:var(--warn-soft); color:var(--warn); }
+  .tag.ok { background:var(--ok-soft); color:var(--ok); }
+  .who { margin-top:6px; padding:10px 14px; background:var(--paper); border:1px solid var(--line-soft); border-radius:var(--radius-sm); }
+  .who .center { margin-top:6px; font-weight:600; color:var(--accent); }
+  .locked { color:var(--muted); font-style:italic; }
+
+  /* Hall staff answers (step 5) */
+  .hall { margin-top:8px; display:grid; gap:8px; }
+  .hall-now { font-weight:700; color:var(--accent); }
+  .hall-btns { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .btn.sm { min-height:36px; padding:0 12px; font-size:14px; }
+  .btn.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .btn.ok.on { background:var(--ok); border-color:var(--ok); }
+  .checkin { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .checkin select { width:auto; min-width:220px; min-height:36px; }
+  .checkin input { width:80px; min-height:36px; }
+  .hall-log { margin:0; padding-left:18px; font-size:14px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header class="app-header">
+  <div class="header-brand">
+    <img src="/logo.png" alt="">
+    <div><strong class="brand-name">PriorityCare</strong><span class="header-eyebrow">Barangay WiFi hub</span></div>
+  </div>
+  <span id="net" class="status wait">Checking internet</span>
+  <button class="btn" id="syncBtn">Sync now</button>
+</header>
+
+<main>
+  <section class="card scope-card">
+    <div>
+      <p class="meta">WiFi hub · This laptop</p>
+      <strong id="hubName">Not paired</strong>
+    </div>
+    <div class="addr">
+      <p class="meta">Phones on the hall WiFi send to</p>
+      <span id="addr"></span>
+    </div>
+    <div class="addr">
+      <p class="meta">Offline database (this barangay)</p>
+      <span id="dbInfo"></span>
+    </div>
+  </section>
+
+  <section class="stats">
+    <div class="card stat warn"><b id="nQueued">0</b><span>Waiting to upload</span><small id="nQueuedSub">Saved on this laptop</small></div>
+    <div class="card stat ok"><b id="nSynced">0</b><span>Sent to responders</span><small>Now on the website</small></div>
+    <div class="card stat danger"><b id="nFailed">0</b><span>Not accepted</span><small>Wrong or unregistered number</small></div>
+  </section>
+
+  <p class="notice info" id="syncErr"></p>
+
+  <section class="card copy-card" id="copyCard" hidden>
+    <div class="copy-head">
+      <div>
+        <h2>Offline copy of the barangay</h2>
+        <p id="copyWhen">Not copied yet.</p>
+      </div>
+      <button class="btn" id="dlBtn">Download now</button>
+    </div>
+    <div class="copy-nums">
+      <div><b id="cRes">0</b><span>Residents</span></div>
+      <div><b id="cHh">0</b><span>Households</span></div>
+      <div><b id="cMem">0</b><span>Household members</span></div>
+      <div><b id="cCen">0</b><span>Evacuation centers</span></div>
+    </div>
+    <p class="notice error" id="copyErr"></p>
+  </section>
+
+  <section class="card pair" id="pairCard" hidden>
+    <h2>Pair this hub</h2>
+    <p>Do this once, while the laptop has internet. Sign in with a barangay admin or super admin account. The password is only used to pair and is not saved.</p>
+    <form id="pairForm">
+      <label>Admin email <input name="email" type="email" required autocomplete="username"></label>
+      <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+      <label>Hub name <input name="name" value="Barangay hall WiFi hub" required></label>
+      <label>Barangay <select name="barangay_id" required><option value="">Enter email and password, then load</option></select></label>
+      <button type="button" class="btn" id="loadBrgy">Load barangays</button>
+      <button class="btn primary" type="submit">Pair hub</button>
+    </form>
+    <p class="notice error" id="pairErr"></p>
+  </section>
+
+  <div class="section-head"><h1>SOS received</h1></div>
+  <section class="card list">
+    <h2>On this WiFi</h2>
+    <div class="rows" id="list"><p class="empty">No SOS yet. Phones on the hall WiFi send here when they cannot reach the internet.</p></div>
+    <div class="list-foot"><button class="btn" id="clearBtn">Clear sent and rejected from this list</button></div>
+  </section>
+
+  <section class="card residents" id="resCard" hidden>
+    <div class="lockbar">
+      <div><h2>Residents (offline)</h2><p class="meta" id="resHint">Names, addresses and households. Staff only.</p></div>
+      <button class="btn" id="lockBtn" hidden>Lock</button>
+    </div>
+    <form class="inline-form" id="pinSetForm" hidden>
+      <label>New staff PIN (4 to 8 numbers) <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
+      <label>Type it again <input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Set PIN</button>
+    </form>
+    <form class="inline-form" id="unlockForm" hidden>
+      <label>Staff PIN <input name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
+      <button class="btn primary" type="submit">Unlock</button>
+    </form>
+    <p class="notice error" id="pinErr"></p>
+    <div id="resBox" hidden>
+      <label style="margin-bottom:12px">Search by name, number, sitio or address <input id="resQ" type="search" placeholder="e.g. Dela Cruz, 0917, Sitio Proper"></label>
+      <div id="resList"></div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const time = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour:'numeric', minute:'2-digit', second:'2-digit' }) : '';
+const TYPE = { FLOOD:'Flood', FIRE:'Fire', MEDICAL:'Medical', TRAPPED:'Trapped', OTHER:'Emergency' };
+const seen = new Set(); let first = true;
+
+let token = sessionStorage.getItem('hubToken') || '';
+let lastSnap = null; let wasUnlocked = false;
+async function api(path, body) {
+  const headers = { 'X-Hub-Token': token };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, body === undefined ? { headers } : { method:'POST', headers, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+const nice = (v) => String(v || '').replace(/_/g, ' ');
+const flags = (p) => [
+  p.is_pregnant ? '<span class="tag need">Pregnant</span>' : '',
+  p.mobility && !/^(independent|normal|none|ambulatory)$/i.test(p.mobility) ? `<span class="tag need">${esc(nice(p.mobility))}</span>` : '',
+  p.needs ? `<span class="tag need">${esc(p.needs)}</span>` : '',
+].join('');
+const membersHtml = (h) => h && h.members && h.members.length
+  ? `<ul class="members">${h.members.map((m) => `<li>${esc(m.name)}${m.relationship ? ' (' + esc(m.relationship) + ')' : ''}${m.age_group ? ' · ' + esc(m.age_group) : ''}${flags(m)}</li>`).join('')}</ul>`
+  : '<div class="res-sub">No household members listed.</div>';
+const placeOf = (p) => [p.address, p.sitio && !String(p.address || '').includes(p.sitio) ? p.sitio : '', p.landmark ? 'near ' + p.landmark : ''].filter(Boolean).map(esc).join(' · ') || 'No address on file';
+
+function whoHtml(r, s) {
+  if (!s.unlocked) return '<div class="who locked">🔒 Enter the staff PIN above to see who this is.</div>';
+  const w = r.who;
+  if (!w) return '';
+  if (!w.found) return '<div class="who"><span class="tag unk">Not on barangay list</span> This number is not in the offline residents copy. Ask for a name and address.</div>';
+  const hh = w.household;
+  return `<div class="who">
+    <div class="res-name">${esc(w.name)}${w.verified ? '<span class="tag ok">Verified</span>' : '<span class="tag unk">Not verified</span>'}${flags(w)}</div>
+    <div class="res-sub">${placeOf(w)}</div>
+    <div class="res-sub">Household: ${esc((hh && hh.name) || 'not linked')}${hh && hh.floor_level ? ' · ' + esc(nice(hh.floor_level)) : ''}${hh ? ' · ' + (hh.members.length + 1) + ' people' : ''}</div>
+    ${membersHtml(hh)}
+    ${w.emerg_name || w.emerg_no ? `<div class="res-sub">Emergency contact: ${esc(w.emerg_name || '')} ${esc(w.emerg_no || '')}</div>` : ''}
+    <div class="center">${w.center ? `Nearest evacuation center: ${esc(w.center.name)} · ${w.center.km} km from the ${esc(w.center_from)}${w.center.capacity ? ' · holds ' + w.center.capacity : ''}` : 'Nearest evacuation center: unknown (no location)'}</div>
+  </div>`;
+}
+
+// ---------- Hall staff answers and check-ins ----------
+let centers = [];
+const drafts = {}; // what staff picked in a check-in form, kept across the 2-second refresh
+const centerOptions = (selected) => centers.map((c) => `<option value="${c.center_id}"${String(c.center_id) === String(selected) ? ' selected' : ''}>${esc(c.name)}${c.capacity ? ' (holds ' + c.capacity + ')' : ''}</option>`).join('');
+const upTag = (a) => a.upload_status === 'uploaded' ? ' · <span style="color:var(--ok)">on the website</span>'
+  : a.upload_status === 'failed' ? ` · <span style="color:var(--danger)">not sent: ${esc(a.upload_result || '')}</span>`
+  : ' · waiting to upload';
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+
+function hallHtml(r, s) {
+  const now = r.hall ? `<div class="hall-now">Hall: ${esc(r.hall.text)} at ${clock(r.hall.at_ms)}</div>` : '';
+  if (!s.unlocked) return now ? `<div class="hall">${now}</div>` : '';
+  const key = 'sos:' + r.id;
+  const hh = r.who && r.who.household;
+  const d = drafts[key] || {};
+  const center = d.center || (r.who && r.who.center && r.who.center.center_id) || '';
+  const count = d.count || r.headcount || (hh ? hh.members.length + 1 : 1);
+  const st = r.hall && r.hall.status;
+  const log = (r.hall_log || []).map((a) => `<li>${clock(a.created_ms)} · ${a.kind === 'checkin'
+    ? `Checked in ${a.headcount} at ${esc(a.center_name)}` : esc(s.hallText[a.status] || a.status)}${upTag(a)}</li>`).join('');
+  return `<div class="hall">
+    ${now}
+    <div class="hall-btns">
+      <button class="btn sm${st === 'on_the_way' ? ' on' : ''}" data-status="on_the_way" data-id="${esc(r.id)}">🚑 Help is on the way</button>
+      <button class="btn sm ok${st === 'rescued' ? ' on' : ''}" data-status="rescued" data-id="${esc(r.id)}">✅ Rescued</button>
+    </div>
+    <div class="checkin" data-key="${esc(key)}">
+      <span class="res-sub">Arrived at</span>
+      <select data-draft="center">${centerOptions(center)}</select>
+      <input data-draft="count" type="number" min="1" max="50" value="${esc(count)}" aria-label="How many people">
+      <span class="res-sub">people</span>
+      <button class="btn sm" data-checkin-report="${esc(r.id)}">Check in</button>
+    </div>
+    ${log ? `<ul class="hall-log">${log}</ul>` : ''}
+  </div>`;
+}
+function residentCheckinHtml(p) {
+  const key = 'res:' + p.uid;
+  const d = drafts[key] || {};
+  const count = d.count || (p.household ? p.household.members.length + 1 : 1);
+  const past = (p.checkins || []).map((c) => `<li>${clock(c.created_ms)} · ${c.headcount} at ${esc(c.center_name)}${upTag(c)}</li>`).join('');
+  return `<div class="checkin" data-key="${esc(key)}" style="margin-top:6px">
+      <span class="res-sub">Arrived at</span>
+      <select data-draft="center">${centerOptions(d.center)}</select>
+      <input data-draft="count" type="number" min="1" max="50" value="${esc(count)}" aria-label="How many people">
+      <span class="res-sub">people</span>
+      <button class="btn sm" data-checkin-uid="${esc(p.uid)}">Check in</button>
+    </div>${past ? `<ul class="hall-log">${past}</ul>` : ''}`;
+}
+document.addEventListener('change', (ev) => {
+  const box = ev.target.closest('.checkin'); const field = ev.target.dataset.draft;
+  if (!box || !field) return;
+  drafts[box.dataset.key] = { ...(drafts[box.dataset.key] || {}), [field]: ev.target.value };
+});
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button'); if (!b) return;
+  try {
+    if (b.dataset.status) {
+      b.disabled = true;
+      await api('/api/hall-status', { report_id: b.dataset.id, status: b.dataset.status });
+    } else if (b.dataset.checkinReport || b.dataset.checkinUid) {
+      const box = b.closest('.checkin');
+      const body = { center_id: box.querySelector('select').value, headcount: box.querySelector('input').value };
+      if (b.dataset.checkinReport) body.report_id = b.dataset.checkinReport; else body.resident_uid = b.dataset.checkinUid;
+      b.disabled = true;
+      const out = await api('/api/checkin', body);
+      delete drafts[box.dataset.key];
+      b.textContent = `✓ Checked in at ${out.action.center_name}`;
+      if (b.dataset.checkinUid) setTimeout(loadResidents, 1200);
+    } else return;
+    tick();
+  } catch (e) { alert(e.message); b.disabled = false; }
+});
+
+async function loadResidents() {
+  if (!wasUnlocked) return;
+  try {
+    const out = await api('/api/residents?q=' + encodeURIComponent($('resQ').value));
+    $('resList').innerHTML = out.residents.length ? out.residents.map((p) => `<div class="res">
+      <div class="res-name">${esc(p.name)}${p.verified ? '' : '<span class="tag unk">Not verified</span>'}${flags(p)}</div>
+      <div class="res-sub">${esc(p.contact || 'No number')} · ${placeOf(p)}</div>
+      <div class="res-sub">Household: ${esc((p.household && p.household.name) || 'not linked')}</div>
+      ${membersHtml(p.household)}
+      ${residentCheckinHtml(p)}
+    </div>`).join('') : '<p class="empty">No resident matches. If the list is empty, press Download now while the laptop has internet.</p>';
+  } catch (e) { $('pinErr').textContent = e.message; }
+}
+
+function renderCopy(s) {
+  const d = s.db || { tables: {} };
+  $('copyCard').hidden = !s.hub;
+  $('cRes').textContent = d.tables.residents || 0; $('cHh').textContent = d.tables.households || 0;
+  $('cMem').textContent = d.tables.members || 0; $('cCen').textContent = d.tables.centers || 0;
+  $('copyWhen').textContent = s.downloading ? 'Copying now…'
+    : d.snapshot_ms ? `Last copied ${new Date(d.snapshot_ms).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' })}${d.snapshot_barangay ? ' · Barangay ' + d.snapshot_barangay : ''}. Copies again every 5 minutes while online.`
+    : 'Not copied yet. It copies by itself once the laptop has internet.';
+  $('copyErr').textContent = s.snapshotError || '';
+
+  $('resCard').hidden = !s.hub;
+  $('pinSetForm').hidden = s.pin_set;
+  $('unlockForm').hidden = !s.pin_set || s.unlocked;
+  $('lockBtn').hidden = !s.unlocked;
+  $('resBox').hidden = !s.unlocked;
+  $('resHint').textContent = !s.pin_set ? 'Set a staff PIN first. Only people with the PIN can see residents.'
+    : s.unlocked ? 'Unlocked on this laptop for this shift.' : 'Locked. Enter the staff PIN.';
+  if (s.unlocked && (!wasUnlocked || d.snapshot_ms !== lastSnap)) { wasUnlocked = true; lastSnap = d.snapshot_ms; loadResidents(); }
+  if (!s.unlocked) { wasUnlocked = false; $('resList').innerHTML = ''; }
+}
+
+function render(s) {
+  renderCopy(s);
+  const net = $('net');
+  if (s.online === null) { net.className = 'status wait'; net.textContent = 'Checking internet'; }
+  else if (s.online) { net.className = 'status on'; net.textContent = 'Internet: online'; }
+  else { net.className = 'status off'; net.textContent = 'Internet: offline, saving SOS here'; }
+  $('hubName').textContent = s.hub ? `${s.hub.name}${s.hub.barangay_name ? ' · ' + s.hub.barangay_name : ''} · ${s.hub.hub_id}` : 'Not paired yet';
+  $('pairCard').hidden = !!s.hub;
+  $('addr').innerHTML = s.addresses.length ? s.addresses.map((a) => `<code>${esc(a)}:${s.port}</code>`).join(' ') : '<span class="meta">No WiFi found. Connect the laptop to the router.</span>';
+  if (s.db) $('dbInfo').innerHTML = `<code>${esc(s.db.file)}</code> ${s.db.tables.sos_reports} SOS · ${s.db.tables.cancels} cancels · ${(s.db.bytes / 1024).toFixed(0)} KB`;
+  $('syncErr').textContent = s.lastError || (!s.hub ? 'Not paired yet, so SOS stay on this laptop until you pair the hub.' : '');
+  const by = (st) => s.reports.filter((r) => r.kind !== 'cancel' && r.status === st).length;
+  const hp = (s.db && s.db.tables.hall_pending) || 0;
+  $('nQueuedSub').textContent = hp ? `SOS saved here · plus ${hp} staff answer${hp === 1 ? '' : 's'} / check-in${hp === 1 ? '' : 's'}` : 'Saved on this laptop';
+  $('nQueued').textContent = by('queued'); $('nSynced').textContent = by('synced'); $('nFailed').textContent = by('failed');
+
+  centers = s.centers || [];
+  if (!s.reports.length) {
+    $('list').innerHTML = '<p class="empty">No SOS yet. Phones on the hall WiFi send here when they cannot reach the internet.</p>';
+    return;
+  }
+  // Don't redraw while staff are picking a center or typing a headcount.
+  const busy = document.activeElement && $('list').contains(document.activeElement) && /SELECT|INPUT/.test(document.activeElement.tagName);
+  if (busy) return;
+  $('list').innerHTML = s.reports.map((r) => {
+    const isNew = !first && !seen.has(r.id); seen.add(r.id);
+    if (r.kind === 'cancel') {
+      const cStatus = r.status === 'queued' ? (!s.hub ? 'Saved here, waiting for the hub to be paired' : s.online ? 'Uploading…' : 'Waiting for internet')
+        : (s.resultText[r.result] || r.result) + (r.reason ? ` (${r.reason})` : '');
+      return `<div class="row cancel${isNew ? ' new' : ''}">
+        <div class="row-top"><span class="row-title">SOS canceled by the resident · ${esc(r.name || 'Resident')}${r.barangay ? ' · ' + esc(r.barangay) : ''}</span><span class="row-time">${time(r.received_ms)}</span></div>
+        <div class="row-detail">${esc(r.contact)} · Reason: ${esc(s.cancelText[r.reason_code] || r.reason_code)}</div>
+        <div class="row-status">${esc(cStatus)}${r.synced_ms ? ' at ' + time(r.synced_ms) : ''}</div>
+      </div>`;
+    }
+    const status = r.status === 'queued' ? (!s.hub ? 'Saved here, waiting for the hub to be paired' : s.online ? 'Uploading…' : 'Waiting for internet')
+      : (s.resultText[r.result] || r.result) + (r.reason ? ` (${r.reason})` : '');
+    const where = r.lat != null
+      ? `<a href="https://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lng}#map=18/${r.lat}/${r.lng}" target="_blank">Open map (${r.lat.toFixed(5)}, ${r.lng.toFixed(5)})</a>`
+      : 'No GPS, home pin will be used';
+    return `<div class="row ${r.status}${isNew ? ' new' : ''}">
+      <div class="row-top"><span class="row-title">${esc(TYPE[r.type] || r.type)} · ${esc(r.name || 'Resident')}${r.barangay ? ' · ' + esc(r.barangay) : ''}</span><span class="row-time">${time(r.received_ms)}</span></div>
+      <div class="row-detail">${esc(r.contact)} · ${r.headcount ? r.headcount + ' people' : 'Headcount not given'} · ${where}</div>
+      ${r.note ? `<div class="row-note">“${esc(r.note)}”</div>` : ''}
+      ${whoHtml(r, s)}
+      ${hallHtml(r, s)}
+      <div class="row-status">${esc(status)}${r.synced_ms ? ' at ' + time(r.synced_ms) : ''}</div>
+    </div>`;
+  }).join('');
+  if (first) first = false;
+}
+
+async function tick() {
+  try { render(await api('/api/state')); }
+  catch (e) { $('syncErr').textContent = 'The hub program stopped. Start it again with: node wifi-hub/server.mjs'; }
+}
+$('syncBtn').onclick = async () => { $('syncBtn').disabled = true; try { await api('/api/sync', {}); } finally { $('syncBtn').disabled = false; tick(); } };
+$('clearBtn').onclick = async () => { await api('/api/clear-synced', {}); seen.clear(); tick(); };
+$('loadBrgy').onclick = async () => {
+  const f = $('pairForm'); $('pairErr').textContent = '';
+  try {
+    const rows = await api('/api/barangays', { email: f.email.value, password: f.password.value });
+    f.barangay_id.innerHTML = rows.map((b) => `<option value="${b.barangay_id}">${esc(b.barangay_name)}</option>`).join('');
+  } catch (e) { $('pairErr').textContent = e.message; }
+};
+$('pairForm').onsubmit = async (ev) => {
+  ev.preventDefault(); const f = ev.target; $('pairErr').textContent = '';
+  try {
+    await api('/api/pair', { email: f.email.value, password: f.password.value, name: f.name.value, barangay_id: f.barangay_id.value });
+    f.password.value = ''; tick();
+  } catch (e) { $('pairErr').textContent = e.message; }
+};
+$('dlBtn').onclick = async () => {
+  $('dlBtn').disabled = true; $('copyWhen').textContent = 'Copying now…';
+  try { await api('/api/download', {}); } catch (e) { $('copyErr').textContent = e.message; } finally { $('dlBtn').disabled = false; tick(); }
+};
+const useToken = (t) => { token = t || ''; if (token) sessionStorage.setItem('hubToken', token); else sessionStorage.removeItem('hubToken'); };
+$('pinSetForm').onsubmit = async (ev) => {
+  ev.preventDefault(); const f = ev.target; $('pinErr').textContent = '';
+  if (f.pin.value !== f.pin2.value) { $('pinErr').textContent = 'The two PINs are different. Type them again.'; return; }
+  try { useToken((await api('/api/pin', { pin: f.pin.value })).token); f.reset(); tick(); } catch (e) { $('pinErr').textContent = e.message; }
+};
+$('unlockForm').onsubmit = async (ev) => {
+  ev.preventDefault(); const f = ev.target; $('pinErr').textContent = '';
+  try { useToken((await api('/api/unlock', { pin: f.pin.value })).token); f.reset(); tick(); } catch (e) { $('pinErr').textContent = e.message; }
+};
+$('lockBtn').onclick = async () => { await api('/api/lock', {}).catch(() => {}); useToken(''); tick(); };
+let qTimer; $('resQ').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(loadResidents, 250); };
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>

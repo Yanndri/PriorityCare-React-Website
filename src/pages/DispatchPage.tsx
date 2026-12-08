@@ -8,7 +8,8 @@ import { getUnverifiedResidents, getSosNotes, getSosWithMembers,
 import type { Resident } from '../types/dashboard'
 import { useShowOnMap } from '../lib/showOnMap'
 import { vpiToday } from '../utils/vpi'
-import { residentOnScene } from '../utils/householdVpi'
+import { residentOnScene, residentVpi } from '../utils/householdVpi'
+import { VPI_LABELS } from '../utils/vpi'
 import {
   columnOf, elapsed, EQUIPMENT_OPTIONS, nextStatus, PRIORITY_LABELS, rankUnits, SOURCE_LABELS, STATUS_LABELS,
   suggestForResident, ticketLabel,
@@ -239,7 +240,10 @@ export function DispatchPage({ residents, onOpenMissing, view = 'board' }: { res
   // Missing-person reports are handled on the Missing Persons page; only SOS calls wait here.
   const missingCount = board?.intake_missing.length ?? 0
   // The SOS sender is always listed, even when visiting another barangay.
-  const draftResidents = draft ? residents.filter(r => String(r.id) === draft.resident || !draft.barangay || barangayName(Number(draft.barangay)) === r.barangay || board?.barangays.length === 1) : []
+  // Most vulnerable household first (same VPI as the rest of the dashboard), then by name.
+  const draftResidents = (draft ? residents.filter(r => String(r.id) === draft.resident || !draft.barangay || barangayName(Number(draft.barangay)) === r.barangay || board?.barangays.length === 1) : [])
+    .map(r => ({ r, vpi: residentVpi(r) }))
+    .sort((a, b) => b.vpi.score - a.vpi.score || a.r.name.localeCompare(b.r.name))
   // Only teams this admin may send: their own (the municipal admin: every team).
   const ownUnits = (board?.units ?? []).filter(u => !u.borrowed)
   // Responder teams search: team name, barangay, member name or equipment.
@@ -491,7 +495,7 @@ export function DispatchPage({ residents, onOpenMissing, view = 'board' }: { res
           <label>Disaster event (optional)<select value={d.event} onChange={e => setDraft({ ...d, event: e.target.value })}>
             <option value="">None</option>{b.events.filter(ev => String(ev.barangay_id) === d.barangay).map(ev => <option key={ev.event_id} value={ev.event_id}>{ev.name}</option>)}</select></label>
           {d.source !== 'sos' && <label className="wide">Resident (optional)<select value={d.resident} onChange={e => pickResident(e.target.value)}>
-            <option value="">No specific resident</option>{draftResidents.map(r => <option key={r.id} value={r.id}>{r.name}{r.mobilityStatus ? ` · ${r.mobilityStatus.replace('_', '-')}` : ''}</option>)}</select></label>}
+            <option value="">No specific resident</option>{draftResidents.map(({ r, vpi }) => <option key={r.id} value={r.id}>{r.name} · {VPI_LABELS[vpi.priority]} {vpi.score}{r.mobilityStatus ? ` · ${r.mobilityStatus.replace('_', '-')}` : ''}</option>)}</select></label>}
           {d.source !== 'sos' && <label className="wide">Situation<input required maxLength={200} value={d.subject} onChange={e => setDraft({ ...d, subject: e.target.value })} placeholder="e.g. Bedridden elder needs evacuation, Purok 2" /></label>}
           <label>Priority<select value={d.priority} onChange={e => setDraft({ ...d, priority: e.target.value as TicketPriority })}>
             {(['critical', 'high', 'normal'] as const).map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}</select>

@@ -24,3 +24,7 @@ dist-ssr
 *.sw?
 .env
 _to_delete/
+
+# WiFi hub: local SOS queue and the hub secret from pairing
+wifi-hub/data/
+wifi-hub/.env
