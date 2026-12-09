@@ -23,7 +23,7 @@
   :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
 
   /* Header */
-  .app-header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:16px; height:64px; padding:0 24px 0 0;
+  .app-header { position:sticky; top:0; z-index:1100; display:flex; align-items:center; gap:16px; height:64px; padding:0 24px 0 0;
     background:var(--paper); border-bottom:1px solid var(--line); box-shadow:var(--shadow); }
   .header-brand { display:flex; align-items:center; gap:12px; padding:0 22px; }
   .header-brand img { width:34px; height:34px; object-fit:contain; }
@@ -64,6 +64,7 @@
   .notice { margin:0; padding:12px 16px; border-radius:var(--radius-sm); font-weight:600; }
   .notice.error { background:var(--danger-soft); color:var(--danger); }
   .notice.info { background:var(--warn-soft); color:var(--warn); }
+  .notice.ok { background:var(--ok-soft); color:var(--ok); }
   .notice:empty { display:none; }
 
   /* SOS list: same rows as the website's "To do" list */
@@ -139,7 +140,26 @@
   .dev.allowed { border-left-color:var(--ok); }
   .dev-btns { display:flex; gap:8px; }
   .btn.danger { color:var(--danger); }
+
+  /* Rescue teams on an SOS (rescuers offline, steps 4 to 6) */
+  .team { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .team-now { font-weight:700; color:var(--accent); }
+  .team-now.wait { color:var(--warn); }
+  .team-now.done { color:var(--ok); }
+  .team-back { color:var(--warn); font-weight:600; }
+  .team select { width:auto; min-width:200px; min-height:36px; }
+
+  /* Hall map (step 8) */
+  .map-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:12px; }
+  .map-head h2 { margin:0 0 2px; font-size:20px; font-weight:600; }
+  #hallMap { height:420px; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel); }
+  .legend { display:flex; gap:18px; flex-wrap:wrap; margin-top:10px; font-size:14px; font-weight:600; color:var(--ink-2); }
+  .legend i { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:6px; vertical-align:-1px; }
+  .pin-team { background:var(--accent); color:#fff; font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; white-space:nowrap;
+    border:2px solid #fff; box-shadow:var(--shadow); }
+  .map-card .notice { margin-top:10px; }
 </style>
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
 </head>
 <body>
 <header class="app-header">
@@ -210,6 +230,24 @@
   </section>
 
   <div class="section-head"><h1>SOS received</h1></div>
+  <section class="card map-card" id="mapCard" hidden>
+    <div class="map-head">
+      <div>
+        <h2>Map</h2>
+        <p class="meta" id="mapHint"></p>
+      </div>
+      <button class="btn" id="mapSaveBtn">Save street map</button>
+    </div>
+    <div id="hallMap"></div>
+    <div class="legend">
+      <span><i style="background:var(--danger)"></i>SOS with no team</span>
+      <span><i style="background:var(--warn)"></i>SOS a team has</span>
+      <span><i style="background:var(--accent)"></i>Rescue team</span>
+      <span><i style="background:var(--ok)"></i>Evacuation center</span>
+      <span><i style="background:var(--faint)"></i>Rescued</span>
+    </div>
+    <p class="notice info" id="mapNote"></p>
+  </section>
   <section class="card list">
     <h2>On this WiFi</h2>
     <div class="rows" id="list"><p class="empty">No SOS yet. Phones on the hall WiFi send here when they cannot reach the internet.</p></div>
@@ -226,8 +264,19 @@
   <section class="card residents" id="resCard" hidden>
     <div class="lockbar">
       <div><h2>Residents (offline)</h2><p class="meta" id="resHint">Names, addresses and households. Staff only.</p></div>
-      <button class="btn" id="lockBtn" hidden>Lock</button>
+      <div class="dev-btns">
+        <button class="btn" id="pinChangeBtn" hidden>Change PIN</button>
+        <button class="btn" id="lockBtn" hidden>Lock</button>
+      </div>
     </div>
+    <form class="inline-form" id="pinChangeForm" hidden style="margin-bottom:14px">
+      <label>Old PIN <input name="old_pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
+      <label>New PIN (4 to 8 numbers) <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
+      <label>Type the new PIN again <input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Save new PIN</button>
+      <button class="btn" type="button" data-pin-cancel>Cancel</button>
+      <p class="meta" style="flex-basis:100%">This laptop stays unlocked. Any other browser that was unlocked must type the new PIN. Rescuer phones stay connected.</p>
+    </form>
     <form class="inline-form" id="pinSetForm" hidden>
       <label>New staff PIN (4 to 8 numbers) <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
       <label>Type it again <input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
@@ -236,7 +285,18 @@
     <form class="inline-form" id="unlockForm" hidden>
       <label>Staff PIN <input name="pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
       <button class="btn primary" type="submit">Unlock</button>
+      <button class="btn" type="button" id="pinForgotBtn">Forgot PIN?</button>
     </form>
+    <form class="inline-form" id="pinResetForm" hidden style="margin-bottom:14px">
+      <p class="meta" style="flex-basis:100%">A barangay admin of this barangay signs in to set a new PIN. This needs internet. The password is only used to check, and is not saved.</p>
+      <label>Barangay admin email <input name="email" type="email" required autocomplete="username"></label>
+      <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+      <label>New PIN (4 to 8 numbers) <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
+      <label>Type the new PIN again <input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Reset PIN</button>
+      <button class="btn" type="button" data-pin-cancel>Cancel</button>
+    </form>
+    <p class="notice ok" id="pinOk"></p>
     <p class="notice error" id="pinErr"></p>
     <div id="resBox" hidden>
       <label style="margin-bottom:12px">Search by name, number, sitio or address <input id="resQ" type="search" placeholder="e.g. Dela Cruz, 0917, Sitio Proper"></label>
@@ -246,6 +306,7 @@
 
 </main>
 
+<script src="/vendor/leaflet/leaflet.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
@@ -300,6 +361,55 @@ const upTag = (a) => a.upload_status === 'uploaded' ? ' · <span style="color:va
   : ' · waiting to upload';
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
 
+// ---------- Rescue teams on an SOS (rescuers offline, steps 4 to 6) ----------
+const TEAM_LOG = { claim: 'took this SOS', assign: 'was sent by the hall', giveback: 'gave it back', on_scene: 'is with the resident',
+  rescued: 'rescued them', brought: 'brought them to' };
+const TEAM_NOW = { on_the_way: 'is on the way', on_scene: 'is with the resident', rescued: 'rescued them', brought: 'brought them to' };
+const metres = (a, b) => {
+  const R = 6371000, toR = (d) => d * Math.PI / 180;
+  const dLat = toR(b.lat - a.lat), dLng = toR(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toR(a.lat)) * Math.cos(toR(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+};
+const far = (m) => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`;
+function teamHtml(r, s) {
+  if (!['queued', 'synced'].includes(r.status)) return '';
+  const t = r.team;
+  const done = t && ['rescued', 'brought'].includes(t.status);
+  const closed = done || (r.hall && r.hall.status === 'rescued') || (r.web && ['resolved', 'cancelled'].includes(r.web.status));
+  let line;
+  if (t && t.unit_id != null) {
+    const how = t.by_hall ? 'sent by the hall' : `took it${t.rescuer ? ' (' + esc(t.rescuer) + ')' : ''}`;
+    const p = t.position;
+    const seen = p ? ` · last seen ${clock(p.at_ms)}${r.lat != null ? ', ' + far(metres(p, r)) + ' from the SOS' : ''}` : '';
+    line = `<span class="team-now${done ? ' done' : ''}">🚑 ${esc(t.team || 'Rescue team')} ${esc(TEAM_NOW[t.status] || t.status)}${
+      t.status === 'brought' && t.center ? ' ' + esc(t.center) : ''}</span>
+      <span class="res-sub">${how} · since ${clock(t.since_ms)}${done ? '' : seen}</span>`;
+  } else if (closed) {
+    return '';
+  } else {
+    line = `<span class="team-now wait">No rescue team yet.</span>
+      <span class="res-sub">Rescuers on the hall WiFi can tap Claim in their app${s.unlocked ? ', or send a team here' : ''}.</span>`;
+  }
+  const back = t && t.gave_back
+    ? `<div class="team-back">↩️ ${esc(t.gave_back.team || 'A team')} gave it back at ${clock(t.gave_back.at_ms)}${
+      t.gave_back.by ? ' (' + esc(t.gave_back.by) + ')' : ''}: “${esc(t.gave_back.reason || 'no reason')}”.${
+      ' It is back on every rescuer’s list.'}</div>` : '';
+  let pick = '';
+  if (s.unlocked && !closed && (s.teams || []).length) {
+    const key = 'team:' + r.id;
+    const d = drafts[key] || {};
+    const sel = d.unit || (t && t.unit_id) || '';
+    pick = `<div class="team" data-key="${esc(key)}">
+      <select data-draft="unit" aria-label="Rescue team">${t && t.unit_id != null ? '' : '<option value="">Pick a rescue team</option>'}${
+        s.teams.map((x) => `<option value="${x.unit_id}"${String(x.unit_id) === String(sel) ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+      <button class="btn sm" data-assign="${esc(r.id)}">${t && t.unit_id != null ? 'Change team' : 'Send this team'}</button>
+      <span class="res-sub">The team's app shows it as theirs, and the resident sees they are on the way.</span>
+    </div>`;
+  }
+  return `<div class="hall"><div class="team">${line}</div>${back}${pick}</div>`;
+}
+
 function hallHtml(r, s) {
   const now = r.hall ? `<div class="hall-now">Hall: ${esc(r.hall.text)} at ${clock(r.hall.at_ms)}</div>` : '';
   if (!s.unlocked) return now ? `<div class="hall">${now}</div>` : '';
@@ -309,8 +419,12 @@ function hallHtml(r, s) {
   const center = d.center || (r.who && r.who.center && r.who.center.center_id) || '';
   const count = d.count || r.headcount || (hh ? hh.members.length + 1 : 1);
   const st = r.hall && r.hall.status;
-  const log = (r.hall_log || []).map((a) => `<li>${clock(a.created_ms)} · ${a.kind === 'checkin'
-    ? `Checked in ${a.headcount} at ${esc(a.center_name)}` : esc(s.hallText[a.status] || a.status)}${upTag(a)}</li>`).join('');
+  const hallLines = (r.hall_log || []).map((a) => ({ ms: a.created_ms, html: `<li>${clock(a.created_ms)} · ${a.kind === 'checkin'
+    ? `Checked in ${a.headcount} at ${esc(a.center_name)}` : esc(s.hallText[a.status] || a.status)}${upTag(a)}</li>` }));
+  const teamLines = (r.team_log || []).map((a) => ({ ms: a.created_ms, html: `<li>${clock(a.created_ms)} · ${esc(a.team_name || 'A team')}${
+    a.rescuer_name ? ' (' + esc(a.rescuer_name) + ')' : ''} ${esc(TEAM_LOG[a.kind] || a.kind)}${a.center_name ? ' ' + esc(a.center_name) : ''}${
+    a.headcount && a.kind === 'brought' ? ', ' + a.headcount + ' people' : ''}${a.reason ? ': “' + esc(a.reason) + '”' : ''}${upTag(a)}</li>` }));
+  const log = [...hallLines, ...teamLines].sort((a, b) => a.ms - b.ms).map((x) => x.html).join('');
   return `<div class="hall">
     ${now}
     <div class="hall-btns">
@@ -341,7 +455,7 @@ function residentCheckinHtml(p) {
     </div>${past ? `<ul class="hall-log">${past}</ul>` : ''}`;
 }
 document.addEventListener('change', (ev) => {
-  const box = ev.target.closest('.checkin'); const field = ev.target.dataset.draft;
+  const box = ev.target.closest('[data-key]'); const field = ev.target.dataset.draft;
   if (!box || !field) return;
   drafts[box.dataset.key] = { ...(drafts[box.dataset.key] || {}), [field]: ev.target.value };
 });
@@ -354,6 +468,13 @@ document.addEventListener('click', async (ev) => {
     } else if (b.dataset.status) {
       b.disabled = true;
       await api('/api/hall-status', { report_id: b.dataset.id, status: b.dataset.status });
+    } else if (b.dataset.assign) {
+      const box = b.closest('.team');
+      const unit = box.querySelector('select').value;
+      if (!unit) { alert('Pick a rescue team first.'); return; }
+      b.disabled = true;
+      await api('/api/team/assign', { report_id: b.dataset.assign, unit_id: unit });
+      delete drafts[box.dataset.key];
     } else if (b.dataset.checkinReport || b.dataset.checkinUid) {
       const box = b.closest('.checkin');
       const body = { center_id: box.querySelector('select').value, headcount: box.querySelector('input').value };
@@ -397,8 +518,13 @@ function renderCopy(s) {
     : '';
 
   $('resCard').hidden = !s.hub;
+  if (!s.unlocked) pinMode = pinMode === 'change' ? '' : pinMode;
+  if (s.unlocked || !s.pin_set) pinMode = pinMode === 'reset' ? '' : pinMode;
   $('pinSetForm').hidden = s.pin_set;
-  $('unlockForm').hidden = !s.pin_set || s.unlocked;
+  $('unlockForm').hidden = !s.pin_set || s.unlocked || pinMode === 'reset';
+  $('pinResetForm').hidden = pinMode !== 'reset';
+  $('pinChangeForm').hidden = pinMode !== 'change';
+  $('pinChangeBtn').hidden = !s.unlocked || pinMode === 'change';
   $('lockBtn').hidden = !s.unlocked;
   $('resBox').hidden = !s.unlocked;
   $('resHint').textContent = !s.pin_set ? 'Set a staff PIN first. Only people with the PIN can see residents.'
@@ -447,15 +573,18 @@ function render(s) {
   $('syncErr').textContent = s.lastError || (!s.hub ? 'Not paired yet, so SOS stay on this laptop until you pair the hub.' : '');
   const by = (st) => s.reports.filter((r) => r.kind !== 'cancel' && r.status === st).length;
   const hp = (s.db && s.db.tables.hall_pending) || 0;
-  const hf = (s.db && s.db.tables.hall_failed) || 0;
+  const hf = ((s.db && s.db.tables.hall_failed) || 0) + ((s.db && s.db.tables.team_failed) || 0);
+  const tp = (s.db && s.db.tables.team_pending) || 0;
   const qSos = by('queued');
   const qCancel = s.reports.filter((r) => r.kind === 'cancel' && r.status === 'queued').length;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const parts = [qSos && plural(qSos, 'SOS', 'SOS'), qCancel && plural(qCancel, 'cancel', 'cancels'),
-    hp && plural(hp, 'staff answer or check-in', 'staff answers and check-ins')].filter(Boolean);
-  $('nQueued').textContent = qSos + qCancel + hp;
+    hp && plural(hp, 'staff answer or check-in', 'staff answers and check-ins'),
+    tp && plural(tp, 'rescue team update', 'rescue team updates')].filter(Boolean);
+  $('nQueued').textContent = qSos + qCancel + hp + tp;
   $('nQueuedSub').textContent = (parts.length ? parts.join(' · ') : 'Nothing waiting, all on the website')
     + (hf ? ` · ${plural(hf, 'answer', 'answers')} could not be sent (see the SOS below)` : '');
+  renderMap(s);
   $('nSynced').textContent = by('synced'); $('nFailed').textContent = by('failed');
 
   centers = s.centers || [];
@@ -490,12 +619,86 @@ function render(s) {
       <div class="row-detail">${esc(r.contact)} · ${r.headcount ? r.headcount + ' people' : 'Headcount not given'} · ${where}</div>
       ${r.note ? `<div class="row-note">“${esc(r.note)}”</div>` : ''}
       ${whoHtml(r, s)}
+      ${teamHtml(r, s)}
       ${hallHtml(r, s)}
       <div class="row-status">${esc(status)}${r.synced_ms ? ' at ' + time(r.synced_ms) : ''}</div>
     </div>`;
   }).join('');
   if (first) first = false;
 }
+
+
+// ---------- Hall map: SOS, rescue teams and evacuation centers (step 8) ----------
+// The street map comes from this laptop (saved while online), so it works with no internet.
+let hallMap = null; let mapLayer = null; let tileLayer = null; let mapSig = ''; let mapFitted = false; let lastTiles = 0;
+const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+function renderMap(s) {
+  $('mapCard').hidden = !s.hub;
+  if (!s.hub || typeof L === 'undefined') return;
+  const tiles = (s.db && s.db.map_tiles) || 0;
+  const m = s.map || {};
+  $('mapSaveBtn').disabled = !!m.saving;
+  $('mapSaveBtn').textContent = m.saving ? 'Saving the street map…' : tiles ? 'Save street map again' : 'Save street map';
+  $('mapNote').textContent = m.saving ? 'Saving the street map for this barangay. This takes a minute or two and needs internet.'
+    : m.error ? m.error
+    : !tiles ? 'The street map is not saved on this laptop yet, so the map shows dots only. Press Save street map while the laptop has internet.'
+    : '';
+  $('mapHint').textContent = (tiles && s.db.map_saved_ms
+    ? `Street map saved on this laptop ${new Date(s.db.map_saved_ms).toLocaleDateString([], { month:'short', day:'numeric' })}, so it works with no internet.`
+    : 'Dots only until the street map is saved.') + ' Point at a dot to see who it is. Teams show where their phone was last seen.';
+
+  if (!hallMap) {
+    hallMap = L.map('hallMap', { minZoom: 11, maxZoom: 18, zoomControl: true, attributionControl: true });
+    hallMap.attributionControl.setPrefix('');
+    hallMap.setView([10.2533, 123.9490], 14); // Cordova, until the barangay's own area is known
+    mapLayer = L.layerGroup().addTo(hallMap);
+  }
+  if (tiles && !tileLayer) {
+    tileLayer = L.tileLayer('/tiles/{z}/{x}/{y}.png', { minNativeZoom: 13, maxNativeZoom: 17, minZoom: 11, maxZoom: 18,
+      errorTileUrl: BLANK, attribution: '© OpenStreetMap contributors',
+      ...(m.area ? { bounds: [[m.area.south, m.area.west], [m.area.north, m.area.east]] } : {}) }).addTo(hallMap); // only ask for saved pieces
+  } else if (tileLayer && tiles !== lastTiles) tileLayer.redraw(); // newly saved pieces
+  lastTiles = tiles;
+
+  const sos = s.reports.filter((r) => r.kind !== 'cancel' && r.lat != null && ['queued', 'synced'].includes(r.status));
+  const pos = s.positions || [];
+  const cen = (s.centers_map || []);
+  const sig = JSON.stringify([sos.map((r) => [r.id, r.team && r.team.status, r.team && r.team.team, r.hall && r.hall.status]),
+    pos.map((p) => [p.rescuer_uid, p.lat, p.lng, p.at_ms]), cen.map((c) => c.center_id), tiles]);
+  if (!mapFitted) {
+    const a = m.area;
+    const pts = [...sos, ...pos].map((p) => [p.lat, p.lng]);
+    if (a) { hallMap.fitBounds([[a.south, a.west], [a.north, a.east]]); mapFitted = true; }
+    else if (pts.length) { hallMap.fitBounds(pts, { maxZoom: 16, padding: [30, 30] }); mapFitted = true; }
+  }
+  if (sig === mapSig) return; // nothing moved: keep any open label
+  mapSig = sig;
+  mapLayer.clearLayers();
+  for (const c of cen) {
+    L.circleMarker([c.lat, c.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#15803d', fillOpacity: 1 })
+      .bindTooltip(`🏫 ${esc(c.name)}${c.capacity ? ' · holds ' + c.capacity : ''}`).addTo(mapLayer);
+  }
+  for (const r of sos) {
+    const t = r.team;
+    const rescued = (r.hall && r.hall.status === 'rescued') || (t && ['rescued', 'brought'].includes(t.status));
+    const has = t && t.unit_id != null;
+    const color = rescued ? '#6b7280' : has ? '#b45309' : '#c81e1e';
+    const label = `${esc(TYPE[r.type] || r.type)} · ${esc(r.name || 'Resident')} · ${time(r.received_ms)}<br>${
+      rescued ? '✅ Rescued' : has ? '🚑 ' + esc(t.team || 'A team') + ' ' + esc(TEAM_NOW[t.status] || '') : 'No rescue team yet'}`;
+    L.circleMarker([r.lat, r.lng], { radius: rescued ? 7 : 10, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 })
+      .bindTooltip(label).addTo(mapLayer);
+  }
+  for (const p of pos) {
+    const icon = L.divIcon({ className: '', html: `<span class="pin-team">🚑 ${esc(p.team_name || p.name || 'Team')}</span>`, iconSize: null, iconAnchor: [-6, 34] }); // label sits just above and right of the spot
+    L.circleMarker([p.lat, p.lng], { radius: 6, color: '#fff', weight: 2, fillColor: '#1d4ed8', fillOpacity: 1 }).addTo(mapLayer);
+    L.marker([p.lat, p.lng], { icon }).bindTooltip(`${esc(p.name || 'Rescuer')}${p.team_name ? ' · ' + esc(p.team_name) : ''}<br>Last seen ${clock(p.at_ms)}`)
+      .addTo(mapLayer);
+  }
+}
+$('mapSaveBtn').onclick = async () => {
+  $('mapSaveBtn').disabled = true;
+  try { await api('/api/map/save', {}); } catch (e) { $('mapNote').textContent = e.message; } finally { setTimeout(tick, 300); }
+};
 
 async function tick() {
   try { render(await api('/api/state')); }
@@ -530,6 +733,31 @@ $('pinSetForm').onsubmit = async (ev) => {
 $('unlockForm').onsubmit = async (ev) => {
   ev.preventDefault(); const f = ev.target; $('pinErr').textContent = '';
   try { useToken((await api('/api/unlock', { pin: f.pin.value })).token); f.reset(); tick(); } catch (e) { $('pinErr').textContent = e.message; }
+};
+// Change PIN (unlocked) and Forgot PIN (barangay admin sign-in).
+let pinMode = ''; // '', 'change' or 'reset'
+const pinDone = (text) => { pinMode = ''; $('pinOk').textContent = text; setTimeout(() => { $('pinOk').textContent = ''; }, 8000); tick(); };
+$('pinChangeBtn').onclick = () => { pinMode = 'change'; $('pinErr').textContent = ''; $('pinOk').textContent = ''; tick(); };
+$('pinForgotBtn').onclick = () => { pinMode = 'reset'; $('pinErr').textContent = ''; $('pinOk').textContent = ''; tick(); };
+document.querySelectorAll('[data-pin-cancel]').forEach((b) => { b.onclick = () => { pinMode = ''; b.closest('form').reset(); $('pinErr').textContent = ''; tick(); }; });
+$('pinChangeForm').onsubmit = async (ev) => {
+  ev.preventDefault(); const f = ev.target; $('pinErr').textContent = '';
+  if (f.pin.value !== f.pin2.value) { $('pinErr').textContent = 'The two new PINs are different. Type them again.'; return; }
+  try {
+    useToken((await api('/api/pin', { old_pin: f.old_pin.value, pin: f.pin.value })).token); f.reset();
+    pinDone('✓ PIN changed. This laptop stays unlocked. Any other browser must type the new PIN.');
+  } catch (e) { $('pinErr').textContent = e.message; }
+};
+$('pinResetForm').onsubmit = async (ev) => {
+  ev.preventDefault(); const f = ev.target; $('pinErr').textContent = '';
+  if (f.pin.value !== f.pin2.value) { $('pinErr').textContent = 'The two new PINs are different. Type them again.'; return; }
+  const btn = f.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Checking…';
+  try {
+    const out = await api('/api/pin/reset', { email: f.email.value, password: f.password.value, pin: f.pin.value });
+    useToken(out.token); f.reset();
+    pinDone(`✓ New PIN set by ${out.admin}. This laptop is unlocked.`);
+  } catch (e) { $('pinErr').textContent = e.message; f.password.value = ''; }
+  finally { btn.disabled = false; btn.textContent = 'Reset PIN'; }
 };
 $('lockBtn').onclick = async () => { await api('/api/lock', {}).catch(() => {}); useToken(''); tick(); };
 let qTimer; $('resQ').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(loadResidents, 250); };

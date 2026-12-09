@@ -27,6 +27,10 @@ const SNAPSHOT_EVERY_MS = 5 * 60_000; // copy the barangay's residents down ever
 const UNLOCK_FOR_MS = 8 * 60 * 60_000; // a staff PIN unlock lasts one 8-hour shift
 const RESCUER_SHIFT_MS = 12 * 60 * 60_000; // a rescuer phone the hall allowed works for 12 hours
 const TYPES = ['FLOOD', 'FIRE', 'MEDICAL', 'TRAPPED', 'OTHER'];
+const TILES_DIR = path.join(DATA_DIR, 'tiles'); // the barangay's street map, saved for offline use (step 8)
+const TILE_ZOOMS = [13, 14, 15, 16, 17];
+const MAX_TILES = 600;
+const TILE_SERVER = (process.env.HUB_TILE_SERVER || 'https://tile.openstreetmap.org').replace(/\/$/, ''); // a test can point this elsewhere
 const STALE_COPY_MS = 24 * 60 * 60_000; // warn when the offline copy is older than a day
 const WEB_CHECK_FOR_MS = 24 * 60 * 60_000; // ask the website about uploaded SOS from the last day
 
@@ -137,6 +141,34 @@ db.exec(`
     last_seen_ms INTEGER,
     from_ip      TEXT
   );
+  -- Rescuers offline (steps 4 to 6): what rescue teams did through the hall WiFi. Only ever ADDED.
+  -- claim (a team took the SOS), assign (the hall sent a team), giveback (a team gave it back),
+  -- on_scene (with the resident), rescued, brought (rescued and brought to an evacuation center).
+  CREATE TABLE IF NOT EXISTS team_actions (
+    id            TEXT PRIMARY KEY,       -- made by the phone (or this laptop), so a resend is never a duplicate
+    report_id     TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    unit_id       INTEGER,
+    team_name     TEXT,
+    rescuer_uid   TEXT,
+    rescuer_name  TEXT,
+    by_hall       INTEGER NOT NULL DEFAULT 0,
+    center_id     INTEGER,
+    center_name   TEXT,
+    headcount     INTEGER,
+    reason        TEXT,
+    created_ms    INTEGER NOT NULL,       -- when it happened (the phone's time for an update saved offline)
+    received_ms   INTEGER NOT NULL,
+    upload_status TEXT NOT NULL DEFAULT 'pending', -- pending, uploaded, failed (step 7)
+    upload_result TEXT,
+    uploaded_ms   INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS team_actions_report ON team_actions(report_id);
+  -- Where each rescuer phone was last seen (step 6). One row per rescuer, replaced each time.
+  CREATE TABLE IF NOT EXISTS team_positions (
+    rescuer_uid TEXT PRIMARY KEY, name TEXT, unit_id INTEGER, team_name TEXT,
+    lat REAL NOT NULL, lng REAL NOT NULL, accuracy REAL, at_ms INTEGER NOT NULL
+  );
   -- Small facts about this database, such as when it was created.
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
   INSERT OR IGNORE INTO meta (key, value) VALUES ('created_ms', CAST(strftime('%s','now') AS INTEGER) * 1000);
@@ -194,12 +226,16 @@ function dbInfo() {
       hall_actions: count('SELECT COUNT(*) AS n FROM hall_actions'),
       hall_pending: count("SELECT COUNT(*) AS n FROM hall_actions WHERE upload_status = 'pending'"),
       hall_failed: count("SELECT COUNT(*) AS n FROM hall_actions WHERE upload_status = 'failed'"),
+      team_pending: count("SELECT COUNT(*) AS n FROM team_actions WHERE upload_status = 'pending'"),
+      team_failed: count("SELECT COUNT(*) AS n FROM team_actions WHERE upload_status = 'failed'"),
       teams: count('SELECT COUNT(*) AS n FROM rescue_teams'),
       rescuers: count('SELECT COUNT(*) AS n FROM rescuers'),
     },
     snapshot_ms: Number(getMeta('snapshot_ms')) || null,
     snapshot_stale: !!(Number(getMeta('snapshot_ms')) && Date.now() - Number(getMeta('snapshot_ms')) > STALE_COPY_MS),
     snapshot_barangay: getMeta('snapshot_barangay'),
+    map_tiles: Number(getMeta('tiles_count')) || 0,
+    map_saved_ms: Number(getMeta('tiles_ms')) || null,
   };
 }
 
@@ -287,6 +323,7 @@ async function syncNow() {
       }
       saveReports();
     }
+    await uploadTeamActions(); // before the hall answers, so a team's Rescued closes its ticket first
     await uploadHallActions();
     await checkWebStatus();
     state.lastSync = Date.now();
@@ -343,6 +380,47 @@ async function uploadHallActions() {
       const done = ACTION_DONE.includes(r.result);
       markAction.run(done ? 'uploaded' : 'failed', done ? r.result : (r.reason || r.result), Date.now(), r.id);
       if (!done) console.log(`[UPLOAD] A hall action was not accepted: ${r.reason || r.result}`);
+    }
+  }
+}
+
+// ---------- Upload what rescue teams did (rescuers offline, step 7) ----------
+// The first claim of an SOS becomes a real dispatch ticket on the website, assigned to that team,
+// with the real times. Later updates move it forward, unless the website changed the ticket: then
+// the website wins and the update is kept as a note on the ticket (see hub_team_sync).
+const TEAM_DONE = ['created', 'updated', 'older', 'noted', 'skipped'];
+const markTeam = db.prepare('UPDATE team_actions SET upload_status = ?, upload_result = ?, uploaded_ms = ? WHERE id = ?');
+async function uploadTeamActions() {
+  for (const a of db.prepare("SELECT id, report_id FROM team_actions WHERE upload_status = 'pending'").all()) {
+    const rep = reports.find((r) => r.id === a.report_id);
+    if (rep && rep.status === 'canceled') markTeam.run('failed', NEVER_UPLOADED, Date.now(), a.id);
+  }
+  const pending = db.prepare("SELECT * FROM team_actions WHERE upload_status = 'pending' ORDER BY received_ms, rowid").all();
+  for (let i = 0; i < pending.length; i += 50) {
+    const batch = pending.slice(i, i + 50);
+    const out = await sb('/rest/v1/rpc/hub_team_sync', {
+      body: {
+        p_hub_id: hub.hub_id,
+        p_key: hub.secret,
+        p_actions: batch.map((a) => ({
+          id: a.id, kind: a.kind, report_id: a.report_id, unit_id: a.unit_id, rescuer_uid: a.rescuer_uid,
+          center_name: a.center_name, reason: a.reason, created_ms: a.created_ms,
+        })),
+      },
+    });
+    for (const r of out?.results || []) {
+      if (!r.id) continue;
+      if (r.result === 'retry') {
+        const a = batch.find((x) => x.id === r.id);
+        const rep = a && reports.find((x) => x.id === a.report_id);
+        if (!rep || rep.status !== 'queued') {
+          markTeam.run('failed', rep ? 'Its SOS is not on the website (was the hub paired again?)' : 'Its SOS was cleared from this laptop before upload', Date.now(), r.id);
+        }
+        continue;
+      }
+      const done = TEAM_DONE.includes(r.result);
+      markTeam.run(done ? 'uploaded' : 'failed', done ? (r.reason || r.result) : (r.reason || r.result), Date.now(), r.id);
+      if (!done) console.log(`[UPLOAD] A team update was not accepted: ${r.reason || r.result}`);
     }
   }
 }
@@ -420,6 +498,7 @@ async function downloadSnapshot() {
       throw e;
     }
     state.snapshotError = null;
+    if (!Number(getMeta('tiles_count'))) setTimeout(() => saveMapTiles().catch(() => {}), 1000); // the street map, once
     console.log(`[COPY] ${snap.residents?.length || 0} residents, ${snap.households?.length || 0} households, ${snap.centers?.length || 0} evacuation centers, ${snap.rescuers?.length ?? 0} rescuers saved offline.`);
   } catch (e) {
     state.snapshotError = `Could not copy the residents list: ${e.message}`;
@@ -482,6 +561,28 @@ function checkPin(pin) {
     throw Object.assign(new Error('Wrong PIN.'), { status: 401 });
   }
   pinGuard.fails = 0;
+}
+// A new PIN: everyone else unlocked with the old PIN is locked out (rescuer phones are not affected).
+function savePin(pin) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  hub = { ...hub, pin_salt: salt, pin_hash: hashPin(pin, salt) };
+  writeJson(HUB_FILE, hub);
+  sessions.clear();
+  pinGuard.fails = 0; pinGuard.until = 0;
+}
+// Forgot PIN: is this a barangay admin of this hub's barangay? Needs internet. The password is not kept.
+async function adminCheck(email, password) {
+  if (!email || !password) throw bad(400, 'Type the barangay admin email and password.');
+  if (!(await checkOnline())) throw bad(503, 'Forgot PIN needs internet on this laptop. Connect the laptop to a WiFi with internet for a moment, then try again.');
+  let session;
+  try { session = await sb('/auth/v1/token?grant_type=password', { body: { email, password } }); }
+  catch { throw bad(401, 'Wrong email or password.'); }
+  try {
+    const out = await sb('/rest/v1/rpc/hub_admin_check', { token: session.access_token, body: { p_hub_id: hub.hub_id, p_key: hub.secret } });
+    return out?.admin || 'Barangay admin';
+  } catch (e) {
+    throw bad(403, /administrator/i.test(e.message) ? 'That account is not an admin of this barangay.' : e.message);
+  }
 }
 function newSession() {
   const token = crypto.randomBytes(24).toString('hex');
@@ -583,7 +684,7 @@ function devicesList() {
 // The hall's SOS list for an allowed rescuer phone (rescuers offline, step 3): every SOS that
 // still needs help (not canceled, not rejected, hall has not marked it Rescued), with who sent
 // it from the offline copy, plus the evacuation centers for the map.
-function rescuerSosList() {
+function rescuerSosList(unitId = null) {
   const DAY = 24 * 60 * 60_000;
   return reports
     .filter((r) => r.kind !== 'cancel' && (r.status === 'queued' || r.status === 'synced') && Date.now() - r.received_ms < DAY)
@@ -600,6 +701,7 @@ function rescuerSosList() {
         home_lat: home?.lat ?? null, home_lng: home?.lng ?? null,
         location_from: r.lat != null ? 'sos' : home?.lat != null ? 'home' : 'none',
         uploaded: r.status === 'synced', hall, who, web: r.web || null,
+        team: teamState(r.id), mine: unitId != null && teamState(r.id)?.unit_id === unitId,
       };
     })
     .sort((a, b) => a.received_ms - b.received_ms); // oldest waiting first
@@ -623,12 +725,19 @@ function addHallAction(a) {
     row.household_id || null, row.status || null, row.center_id ?? null, row.center_name || null, row.headcount ?? null, row.note || null, row.created_ms);
   return row;
 }
-function setHallStatus({ report_id, status }) {
+function setHallStatus({ report_id, status }, { fromTeam = false, at_ms } = {}) {
   if (!HALL_STATUS[status]) throw Object.assign(new Error('Unknown status.'), { status: 400 });
   const { rep, res } = residentFor(report_id);
   if (!rep) throw Object.assign(new Error('That SOS is not on this laptop.'), { status: 404 });
-  return addHallAction({ kind: 'status', report_id, status, resident_uid: res?.uid || rep.uid,
-    resident_name: res?.name || rep.name || rep.contact, household_id: res?.household_id || null });
+  const row = addHallAction({ kind: 'status', report_id, status, resident_uid: res?.uid || rep.uid,
+    resident_name: res?.name || rep.name || rep.contact, household_id: res?.household_id || null,
+    ...(at_ms ? { created_ms: at_ms } : {}) });
+  // The hall pressed Rescued on an SOS a team has: that team's job is done too (closes its ticket).
+  const team = teamState(report_id);
+  if (!fromTeam && status === 'rescued' && team?.unit_id != null && ['on_the_way', 'on_scene'].includes(team.status)) {
+    addTeamAction({ report_id, kind: 'rescued', unit_id: team.unit_id, team_name: team.team, by_hall: 1 });
+  }
+  return row;
 }
 function checkIn({ report_id, resident_uid, center_id, headcount, note }) {
   const c = db.prepare('SELECT * FROM evacuation_centers WHERE center_id = ?').get(Number(center_id));
@@ -646,6 +755,198 @@ function latestStatus(reportId) {
   const row = db.prepare("SELECT status, created_ms FROM hall_actions WHERE report_id = ? AND kind = 'status' ORDER BY created_ms DESC LIMIT 1").get(reportId);
   return row ? { status: row.status, text: HALL_STATUS[row.status], at_ms: row.created_ms } : null;
 }
+// ---------- Rescue teams on an SOS (rescuers offline, steps 4 to 6) ----------
+const TEAM_TEXT = {
+  claim: 'took this SOS', assign: 'sent by the hall', giveback: 'gave it back',
+  on_scene: 'is with the resident', rescued: 'rescued them', brought: 'brought them to',
+};
+// In the order the hall learned of them: a phone's clock can be wrong, so its time is only shown and uploaded.
+const teamActionsFor = (reportId) => db.prepare('SELECT * FROM team_actions WHERE report_id = ? ORDER BY received_ms, rowid').all(reportId);
+// Which team has this SOS now, and how far they are: waiting, on_the_way, on_scene, rescued, brought.
+function teamState(reportId) {
+  const rows = teamActionsFor(reportId);
+  if (!rows.length) return null;
+  let st = { unit_id: null, team: null, status: 'waiting', since_ms: null, by_hall: false, rescuer: null, center: null, gave_back: null };
+  for (const a of rows) {
+    if (a.kind === 'claim' || a.kind === 'assign') {
+      st = { unit_id: a.unit_id, team: a.team_name, status: 'on_the_way', since_ms: a.created_ms, by_hall: a.kind === 'assign',
+        rescuer: a.rescuer_name, center: null, gave_back: null };
+    } else if (a.kind === 'giveback') {
+      if (a.unit_id === st.unit_id) {
+        st = { unit_id: null, team: null, status: 'waiting', since_ms: a.created_ms, by_hall: false, rescuer: null, center: null,
+          gave_back: { team: a.team_name, reason: a.reason, at_ms: a.created_ms, by: a.rescuer_name } };
+      }
+    } else if (a.unit_id === st.unit_id) {
+      st = { ...st, status: a.kind === 'on_scene' ? 'on_scene' : a.kind, since_ms: a.created_ms,
+        center: a.kind === 'brought' ? a.center_name : st.center, rescuer: a.rescuer_name || st.rescuer };
+    }
+  }
+  const pos = st.unit_id != null
+    ? db.prepare('SELECT name, lat, lng, accuracy, at_ms FROM team_positions WHERE unit_id = ? ORDER BY at_ms DESC LIMIT 1').get(st.unit_id)
+    : null;
+  return { ...st, position: pos || null };
+}
+function addTeamAction(a) {
+  const now = Date.now();
+  const row = { ...a, id: a.id || crypto.randomUUID(), received_ms: now, created_ms: Math.min(Number(a.created_ms) || now, now) };
+  db.prepare(`INSERT INTO team_actions (id, report_id, kind, unit_id, team_name, rescuer_uid, rescuer_name, by_hall, center_id, center_name,
+      headcount, reason, created_ms, received_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(row.id, row.report_id, row.kind, row.unit_id ?? null, row.team_name || null, row.rescuer_uid || null, row.rescuer_name || null,
+      row.by_hall ? 1 : 0, row.center_id ?? null, row.center_name || null, row.headcount ?? null, row.reason || null, row.created_ms, row.received_ms);
+  const who = `${row.team_name || 'A team'}${row.rescuer_name ? ' (' + row.rescuer_name + ')' : ''}`;
+  console.log(`[TEAM] ${who} ${TEAM_TEXT[row.kind] || row.kind}${row.center_name ? ' ' + row.center_name : ''}${row.reason ? ': ' + row.reason : ''}`);
+  return row;
+}
+const bad = (status, message) => Object.assign(new Error(message), { status });
+// The SOS a team can still work on: on this laptop, not canceled or rejected, not closed anywhere.
+function openSos(reportId) {
+  const rep = reports.find((r) => r.id === String(reportId || '') && r.kind !== 'cancel');
+  if (!rep) throw bad(404, 'That SOS is not at the hall any more.');
+  if (!['queued', 'synced'].includes(rep.status)) throw bad(409, 'That SOS was canceled or not accepted.');
+  if (webClosed(rep)) throw bad(409, 'That SOS was already closed on the website.');
+  if (latestStatus(rep.id)?.status === 'rescued') throw bad(409, 'The hall already marked this SOS Rescued.');
+  return rep;
+}
+const teamRow = (unitId) => db.prepare('SELECT unit_id, name FROM rescue_teams WHERE unit_id = ?').get(unitId);
+// A rescuer takes an SOS for their team. The first claim wins.
+function claimSos(d, { report_id, id }) {
+  if (id && db.prepare('SELECT 1 FROM team_actions WHERE id = ?').get(String(id))) return teamState(report_id); // resent
+  if (d.unit_id == null) throw bad(400, 'You are not in a rescue team, so you cannot claim. Ask the MDRRMO to add you to a team.');
+  const rep = openSos(report_id);
+  const st = teamState(rep.id);
+  if (st?.unit_id === d.unit_id) return st; // our team already has it
+  if (st?.unit_id != null) throw bad(409, `${st.team || 'Another team'} already took this SOS.`);
+  addTeamAction({ id: id ? String(id) : undefined, report_id: rep.id, kind: 'claim', unit_id: d.unit_id, team_name: d.team_name,
+    rescuer_uid: d.uid, rescuer_name: d.name });
+  if (latestStatus(rep.id)?.status !== 'on_the_way') setHallStatus({ report_id: rep.id, status: 'on_the_way' }, { fromTeam: true });
+  return teamState(rep.id);
+}
+// The hall sends (or swaps) a team. Staff only.
+function assignTeam({ report_id, unit_id }) {
+  const rep = openSos(report_id);
+  const t = teamRow(Number(unit_id));
+  if (!t) throw bad(400, 'Pick a rescue team.');
+  const st = teamState(rep.id);
+  if (st?.unit_id === t.unit_id) return st;
+  addTeamAction({ report_id: rep.id, kind: 'assign', unit_id: t.unit_id, team_name: t.name, by_hall: 1 });
+  if (latestStatus(rep.id)?.status !== 'on_the_way') setHallStatus({ report_id: rep.id, status: 'on_the_way' }, { fromTeam: true });
+  return teamState(rep.id);
+}
+function giveBack(d, { report_id, reason, id }) {
+  if (id && db.prepare('SELECT 1 FROM team_actions WHERE id = ?').get(String(id))) return teamState(report_id);
+  const rep = openSos(report_id);
+  const st = teamState(rep.id);
+  if (st?.unit_id == null || st.unit_id !== d.unit_id) throw bad(409, 'Your team does not have this SOS.');
+  const why = String(reason || '').trim().slice(0, 200);
+  if (!why) throw bad(400, 'Say why you are giving it back.');
+  addTeamAction({ id: id ? String(id) : undefined, report_id: rep.id, kind: 'giveback', unit_id: d.unit_id, team_name: d.team_name,
+    rescuer_uid: d.uid, rescuer_name: d.name, reason: why });
+  return teamState(rep.id);
+}
+// On scene / Rescued / Brought to center, from a rescuer phone (maybe saved offline first).
+function fieldUpdate(d, { id, report_id, kind, center_id, headcount, created_ms }) {
+  if (!['on_scene', 'rescued', 'brought'].includes(kind)) throw bad(400, 'Unknown update.');
+  if (id && db.prepare('SELECT 1 FROM team_actions WHERE id = ?').get(String(id))) return teamState(report_id); // resent
+  const rep = reports.find((r) => r.id === String(report_id || '') && r.kind !== 'cancel');
+  if (!rep) throw bad(404, 'That SOS is not at the hall any more.');
+  const st = teamState(rep.id);
+  if (st?.unit_id == null || st.unit_id !== d.unit_id) {
+    throw bad(409, st?.team ? `The hall gave this SOS to ${st.team}, so your update was not used.` : 'Your team does not have this SOS any more.');
+  }
+  if (['rescued', 'brought'].includes(st.status)) return st; // already done
+  // The phone's time (it may have been saved offline), but never before what already happened on this
+  // SOS: a phone clock that is behind must not put Rescued before the team was even sent.
+  const last = Math.max(...teamActionsFor(rep.id).map((x) => x.created_ms), ...hallFor(rep.id).map((x) => x.created_ms), 0);
+  const at = Math.max(Math.min(Number(created_ms) || Date.now(), Date.now()), last + 1);
+  let center = null; let n = null;
+  if (kind === 'brought') {
+    center = db.prepare('SELECT * FROM evacuation_centers WHERE center_id = ?').get(Number(center_id));
+    if (!center) throw bad(400, 'Pick the evacuation center.');
+    n = Math.round(Number(headcount)) || rep.headcount || 1;
+    if (!(n >= 1 && n <= 50)) throw bad(400, 'How many people: 1 to 50.');
+  }
+  addTeamAction({ id: id ? String(id) : undefined, report_id: rep.id, kind, unit_id: d.unit_id, team_name: d.team_name,
+    rescuer_uid: d.uid, rescuer_name: d.name, center_id: center?.center_id, center_name: center?.name, headcount: n, created_ms: at });
+  if (kind === 'brought') checkIn({ report_id: rep.id, center_id: center.center_id, headcount: n, note: `Brought by ${d.team_name || 'the rescue team'}` });
+  if ((kind === 'rescued' || kind === 'brought') && latestStatus(rep.id)?.status !== 'rescued') {
+    setHallStatus({ report_id: rep.id, status: 'rescued' }, { fromTeam: true, at_ms: at });
+  }
+  return teamState(rep.id);
+}
+function savePosition(d, { lat, lng, accuracy }) {
+  const la = Number(lat); const ln = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(ln) || Math.abs(la) > 90 || Math.abs(ln) > 180) throw bad(400, 'No GPS position.');
+  db.prepare(`INSERT INTO team_positions (rescuer_uid, name, unit_id, team_name, lat, lng, accuracy, at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(rescuer_uid) DO UPDATE SET name = excluded.name, unit_id = excluded.unit_id, team_name = excluded.team_name,
+    lat = excluded.lat, lng = excluded.lng, accuracy = excluded.accuracy, at_ms = excluded.at_ms`)
+    .run(d.uid, d.name, d.unit_id ?? null, d.team_name || null, la, ln, Number.isFinite(Number(accuracy)) ? Number(accuracy) : null, Date.now());
+  return { ok: true };
+}
+// For the hall map: each team's newest position from the last 2 hours.
+const teamPositions = () => db.prepare('SELECT * FROM team_positions WHERE at_ms > ? ORDER BY at_ms DESC').all(Date.now() - 2 * 3600_000);
+const teamsList = () => db.prepare('SELECT unit_id, name, active FROM rescue_teams ORDER BY name').all().filter((t) => t.active !== 0);
+const myClaims = (unitId) => (unitId == null ? 0 : rescuerSosList(unitId).filter((s) => s.mine).length);
+
+// ---------- The barangay's street map for offline use (step 8) ----------
+// Saved once while online: the area around this barangay's residents, centers and SOS, at street
+// zooms. The hall map then works with no internet. If it is not saved, the map shows dots only.
+const lon2tile = (lon, z) => Math.floor(((lon + 180) / 360) * 2 ** z);
+const lat2tile = (lat, z) => Math.floor(((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * 2 ** z);
+function mapArea() {
+  const pts = [
+    ...db.prepare('SELECT lat, lng FROM residents WHERE lat IS NOT NULL AND lng IS NOT NULL').all(),
+    ...db.prepare('SELECT lat, lng FROM evacuation_centers WHERE lat IS NOT NULL AND lng IS NOT NULL AND barangay_id = ?').all(hub?.barangay_id ?? -1),
+    ...reports.filter((r) => r.lat != null && r.kind !== 'cancel').map((r) => ({ lat: r.lat, lng: r.lng })),
+  ].filter((p) => Math.abs(p.lat) > 0.01 && Math.abs(p.lng) > 0.01);
+  if (!pts.length) return null;
+  const sorted = (k) => pts.map((p) => p[k]).sort((a, b) => a - b);
+  const lats = sorted('lat'); const lngs = sorted('lng');
+  const mid = (a) => a[Math.floor(a.length / 2)];
+  // Keep it to the barangay: points far from the middle (a resident's typo) are left out.
+  const near = pts.filter((p) => Math.abs(p.lat - mid(lats)) < 0.03 && Math.abs(p.lng - mid(lngs)) < 0.03);
+  const M = 0.004; // about 400 m around
+  return {
+    south: Math.min(...near.map((p) => p.lat)) - M, north: Math.max(...near.map((p) => p.lat)) + M,
+    west: Math.min(...near.map((p) => p.lng)) - M, east: Math.max(...near.map((p) => p.lng)) + M,
+  };
+}
+async function saveMapTiles() {
+  if (state.savingMap) return;
+  const area = mapArea();
+  if (!area) throw bad(400, 'No locations to map yet. Press Download now first.');
+  if (!(await checkOnline())) throw bad(503, 'The laptop needs internet to save the map.');
+  state.savingMap = true; state.mapError = null;
+  let saved = 0; let failed = 0;
+  try {
+    const list = [];
+    for (const z of TILE_ZOOMS) {
+      for (let x = lon2tile(area.west, z); x <= lon2tile(area.east, z); x++) {
+        for (let y = lat2tile(area.north, z); y <= lat2tile(area.south, z); y++) list.push([z, x, y]);
+      }
+    }
+    for (const [z, x, y] of list.slice(0, MAX_TILES)) {
+      const file = path.join(TILES_DIR, String(z), String(x), `${y}.png`);
+      if (fs.existsSync(file)) { saved++; continue; }
+      try {
+        const res = await fetch(`${TILE_SERVER}/${z}/${x}/${y}.png`, {
+          headers: { 'User-Agent': 'PriorityCare-WiFi-hub/1.0 (barangay disaster response prototype)' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) { failed++; continue; }
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+        saved++;
+        await new Promise((r) => setTimeout(r, 150)); // be gentle with the free map server
+      } catch { failed++; }
+    }
+    setMeta('tiles_count', saved); setMeta('tiles_ms', Date.now()); setMeta('tiles_area', JSON.stringify(area));
+    if (failed) state.mapError = `${failed} map pieces could not be saved. Press Save map again while online.`;
+    console.log(`[MAP] Saved ${saved} street map pieces for offline use${failed ? ` (${failed} failed)` : ''}.`);
+  } finally {
+    state.savingMap = false;
+  }
+}
+
 const checkinsForResident = (uid) => db.prepare("SELECT center_name, headcount, created_ms, upload_status, upload_result FROM hall_actions WHERE kind = 'checkin' AND resident_uid = ? ORDER BY created_ms DESC").all(uid || '');
 const centersList = () => db.prepare("SELECT center_id, name, capacity, status FROM evacuation_centers ORDER BY name").all()
   .filter((c) => !/closed|inactive/i.test(c.status || ''));
@@ -791,7 +1092,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname.startsWith('/api/sos/')) {
       const rep = reports.find((r) => r.id === decodeURIComponent(url.pathname.slice('/api/sos/'.length)));
       if (!rep) return send(res, 404, { ok: false });
-      return send(res, 200, { ok: true, id: rep.id, status: rep.status, result: rep.result || null, hall: latestStatus(rep.id) });
+      const team = teamState(rep.id);
+      return send(res, 200, { ok: true, id: rep.id, status: rep.status, result: rep.result || null, hall: latestStatus(rep.id),
+        team: team ? { status: team.status, team: team.team, since_ms: team.since_ms, center: team.center,
+          gave_back: team.gave_back ? { at_ms: team.gave_back.at_ms } : null } : null });
     }
 
     // A rescuer's app asks to connect to the hall, then checks whether the staff allowed it.
@@ -807,9 +1111,27 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/rescuer/sos') {
       const d = allowedRescuer(req);
+      const sos = rescuerSosList(d.unit_id);
       return send(res, 200, { ok: true, hub: hub?.name || 'Barangay WiFi hub', barangay: hub?.barangay_name || null,
-        online: state.online, me: { name: d.name, team: d.team_name, unit_id: d.unit_id }, sos: rescuerSosList(), centers: rescuerCenters(),
+        online: state.online, me: { name: d.name, team: d.team_name, unit_id: d.unit_id, claims: sos.filter((s) => s.mine).length },
+        sos, centers: rescuerCenters(),
         copy_ms: Number(getMeta('snapshot_ms')) || null, copy_stale: dbInfo().snapshot_stale });
+    }
+
+    // Rescuer phones: claim, give back, field updates and position (rescuers offline, steps 4 to 6).
+    if (req.method === 'POST' && url.pathname === '/api/rescuer/claim') {
+      return send(res, 200, { ok: true, team: claimSos(allowedRescuer(req), await readBody(req)) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/rescuer/giveback') {
+      return send(res, 200, { ok: true, team: giveBack(allowedRescuer(req), await readBody(req)) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/rescuer/update') {
+      return send(res, 200, { ok: true, team: fieldUpdate(allowedRescuer(req), await readBody(req)) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/rescuer/position') {
+      const d = allowedRescuer(req);
+      if (!myClaims(d.unit_id)) return send(res, 200, { ok: true, saved: false }); // only while the team has an SOS
+      return send(res, 200, { ...savePosition(d, await readBody(req)), saved: true });
     }
 
     // Everything below is for the laptop screen only.
@@ -817,6 +1139,22 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/') {
       return send(res, 200, fs.readFileSync(path.join(HERE, 'dashboard.html'), 'utf8'), 'text/html');
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/vendor/leaflet/')) {
+      const name = path.basename(url.pathname);
+      const sub = url.pathname.includes('/images/') ? 'images' : '';
+      const file = path.join(HERE, 'vendor', 'leaflet', sub, name);
+      if (!/^[\w.-]+$/.test(name) || !fs.existsSync(file)) return send(res, 404, { error: 'Not found' });
+      const type = name.endsWith('.css') ? 'text/css' : name.endsWith('.js') ? 'text/javascript' : 'image/png';
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'max-age=86400' });
+      return res.end(fs.readFileSync(file));
+    }
+    const tile = url.pathname.match(/^\/tiles\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\.png$/);
+    if (req.method === 'GET' && tile) {
+      const file = path.join(TILES_DIR, tile[1], tile[2], `${tile[3]}.png`);
+      if (!fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=86400' });
+      return res.end(fs.readFileSync(file));
     }
     if (req.method === 'GET' && url.pathname === '/logo.png') {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=3600' });
@@ -831,12 +1169,14 @@ const server = http.createServer(async (req, res) => {
         // Resident details (name, address, household) only after the staff PIN.
         reports: reports.map(({ from_ip, ...r }) => {
           if (r.kind === 'cancel') return r;
-          const out = { ...r, hall: latestStatus(r.id) };
-          if (open) Object.assign(out, { who: lookupResident(r), hall_log: hallFor(r.id) });
+          const out = { ...r, hall: latestStatus(r.id), team: teamState(r.id) };
+          if (open) Object.assign(out, { who: lookupResident(r), hall_log: hallFor(r.id), team_log: teamActionsFor(r.id) });
           return out;
         }),
         centers: open ? centersList() : [],
         rescuers_waiting: devicesWaiting(),
+        teams: teamsList(), positions: teamPositions(), centers_map: rescuerCenters(),
+        map: { saving: !!state.savingMap, error: state.mapError || null, area: JSON.parse(getMeta('tiles_area') || 'null') || mapArea() },
         rescuer_devices: open ? devicesList() : [],
         resultText: RESULT_TEXT, cancelText: CANCEL_REASONS, hallText: HALL_STATUS, db: dbInfo(),
       });
@@ -851,12 +1191,25 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       const pin = String(b.pin || '');
       if (!/^\d{4,8}$/.test(pin)) return send(res, 400, { ok: false, error: 'The PIN must be 4 to 8 numbers.' });
-      if (hub.pin_hash) checkPin(String(b.old_pin || '')); // changing it needs the old PIN
-      const salt = crypto.randomBytes(16).toString('hex');
-      hub = { ...hub, pin_salt: salt, pin_hash: hashPin(pin, salt) };
-      writeJson(HUB_FILE, hub);
-      sessions.clear();
-      return send(res, 200, { ok: true, token: newSession() });
+      if (hub.pin_hash) {
+        checkPin(String(b.old_pin || '')); // changing it needs the old PIN
+        if (hashPin(pin, hub.pin_salt) === hub.pin_hash) return send(res, 400, { ok: false, error: 'The new PIN is the same as the old one. Pick a different PIN.' });
+      }
+      const changed = !!hub.pin_hash;
+      savePin(pin);
+      console.log(changed ? '[PIN] Staff PIN changed. Other browsers must type the new PIN.' : '[PIN] Staff PIN set.');
+      return send(res, 200, { ok: true, token: newSession() }); // this browser stays unlocked
+    }
+    // Forgot PIN: a barangay admin of this hub's barangay (or a super admin) signs in, then sets a new PIN.
+    if (req.method === 'POST' && url.pathname === '/api/pin/reset') {
+      if (!hub) return send(res, 400, { ok: false, error: 'Pair the hub first.' });
+      const b = await readBody(req);
+      const pin = String(b.pin || '');
+      if (!/^\d{4,8}$/.test(pin)) return send(res, 400, { ok: false, error: 'The PIN must be 4 to 8 numbers.' });
+      const who = await adminCheck(String(b.email || ''), String(b.password || ''));
+      savePin(pin);
+      console.log(`[PIN] Staff PIN reset by ${who}. Other browsers must type the new PIN.`);
+      return send(res, 200, { ok: true, admin: who, token: newSession() });
     }
     if (req.method === 'POST' && url.pathname === '/api/unlock') {
       if (!hub?.pin_hash) return send(res, 400, { ok: false, error: 'Set a staff PIN first.' });
@@ -879,6 +1232,14 @@ const server = http.createServer(async (req, res) => {
         ? `[CHECK-IN] ${row.resident_name}: ${row.headcount} at ${row.center_name}`
         : `[HALL] ${row.resident_name}: ${HALL_STATUS[row.status]}`);
       return send(res, 200, { ok: true, action: row });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/team/assign') {
+      if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN first.' });
+      return send(res, 200, { ok: true, team: assignTeam(await readBody(req)) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/map/save') {
+      saveMapTiles().catch((e) => { state.mapError = e.message; });
+      return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && url.pathname === '/api/rescuer/decide') {
       if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN first.' });

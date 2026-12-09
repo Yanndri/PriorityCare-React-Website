@@ -26,7 +26,9 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
 | Who sent the SOS: name, address, household, needs, nearest center | Yes (staff PIN) | Staff know who and how many before anyone goes out |
 | 🚑 Help is on the way / ✅ Rescued | Yes | The hall can respond and keep a history |
 | Check-in at an evacuation center (from an SOS or a walk-in) | Yes | Headcounts per center even during the outage |
-| Upload to the website | When internet returns | SOS first, then the answers, oldest first, never twice |
+| Rescue teams claim an SOS, then I'm with them / Rescued / Brought to center | Yes (rescuer phones on the hall WiFi) | One team per SOS, the hall and the resident see who is coming |
+| Where each team was last seen, on a map with SOS and evacuation centers | Yes (street map saved once while online) | The hall sees the whole picture with no internet |
+| Upload to the website | When internet returns | SOS first, then team tickets, then the answers, never twice |
 
 ## One-time setup
 
@@ -40,6 +42,11 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    - `20261208_06_hub_snapshot_rescuers.sql`: the copy also carries the barangay's rescue teams and rescuers
    - `20261208_07_hub_alert_status.sql`: `hub_alert_status`, so the hub learns when the website closes,
      cancels or sends a team to an SOS it uploaded
+   - `20261209_01_hub_sos_hub_barangay.sql`: an SOS through a hub goes to the hub's barangay, not to
+     wherever the phone's GPS happens to be
+   - `20261209_02_hub_team_sync.sql`: `hub_team_sync`, `hub_team_actions`, `hub_tickets`. Each claimed
+     SOS becomes a real dispatch ticket with the real times; later team updates move it forward
+   - `20261209_03_hub_admin_check.sql`: `hub_admin_check`, for **Forgot PIN?** (read only)
 2. **Router.** The SIM is already inside (behind a sealed cover; leave it closed). Power the router on.
    Load the SIM or use a promo in the Globe At Home app when you want the router itself to have
    internet. Use the WiFi name and key printed on the router's label. Do not write the key in this repo.
@@ -60,6 +67,14 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    then go back to the router's WiFi: the copy stays.
 7. **Staff PIN.** In the Residents card, set a PIN of 4 to 8 numbers. Only someone with the PIN sees
    the residents list, who sent each SOS, and the 🚑 / ✅ / check-in buttons.
+   - **Change PIN:** unlock, then press **Change PIN** next to **Lock**. Type the old PIN and the new one
+     twice. This laptop stays unlocked; any other browser that was unlocked must type the new PIN.
+     Rescuer phones stay connected. The new PIN must be different from the old one.
+   - **Forgot PIN?** Next to **Unlock**. An active admin of this barangay (or a super admin) signs in with
+     their email and password (needs internet; the password is not saved), then sets a new PIN.
+   - **Forgot PIN with no internet:** close the hub, open `wifi-hub/data/hub.json` in Notepad, delete
+     `"pin_hash": "…"` and `"pin_salt": "…"` (keep everything else, it keeps the hub paired), save, and
+     start the hub again. The Residents card asks for a new PIN.
 8. **Fixed address (once).** The app looks for the hub at `http://192.168.254.100:8787` by default, so
    residents type nothing. Make the router always give the laptop that address:
    1. On the laptop, open `http://192.168.254.254` and sign in to the router (password on its label).
@@ -68,13 +83,17 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
       address `192.168.254.100`, and save.
    4. Turn the laptop's WiFi off and on. The hub screen should show `192.168.254.100:8787` and no red
       warning under it.
-   If you cannot reserve it, set `HUB_FIXED_IP=...` in `wifi-hub/.env` to the laptop's address and type
+   If the router has no reservation setting, give the laptop the address in Windows instead:
+   Settings → Network & internet → WiFi → the router's WiFi → Properties → IP assignment → Edit →
+   Manual → IPv4 on → IP address `192.168.254.100`, Subnet mask `255.255.255.0`, Gateway
+   `192.168.254.254`, Preferred DNS `192.168.254.254` → Save. This only changes this one WiFi.
+   If neither works, set `HUB_FIXED_IP=...` in `wifi-hub/.env` to the laptop's address and type
    that address into each phone instead.
 9. **Phones.** Connect each phone to the router's WiFi. In the app, open **Profile**, scroll to
    **Barangay WiFi hub** and press **Save & test**. It should say "Connected". Only type an address if
    the hall uses a different one.
 
-## Rescuer phones (rescuers offline, in progress)
+## Rescuer phones (rescuers offline)
 
 Rescuers use the hall hub too. A rescuer phone must be **allowed by the hall** first:
 1. On the rescuer's phone (signed in as a rescuer, on the hall WiFi): **Profile → Barangay hall WiFi hub**,
@@ -83,7 +102,40 @@ Rescuers use the hall hub too. A rescuer phone must be **allowed by the hall** f
    Press **Allow**. The phone says "Connected to the hall" within 5 seconds. It stays allowed for 12 hours;
    **Remove** stops it at once.
 Only rescuers on the barangay's copied list can ask (accounts that are active, assigned to this barangay
-or in one of its teams). Next steps: the hall SOS list, claim, field updates, team position, upload as tickets.
+or in one of its teams).
+
+Then, on the rescuer's home screen, **🏛️ Hall SOS** (red number = SOS waiting) opens the hall's SOS list.
+Each card has the team buttons, in the same style as the rescue card on the home screen:
+1. **🚑 CLAIM & GO.** The rescuer's team takes the SOS. The first team wins; other teams see
+   "[Team] has this SOS". A team can hold several. The hall's answer becomes 🚑 Help is on the way, and
+   the resident's SOS screen shows "[Team] is on the way". Claiming needs the hall WiFi at that moment.
+2. **📍 I'M WITH THEM**, then **🏫 Brought to center** (pick the center and how many) or **✅ Rescued here**.
+   Rescued and Brought both mark the SOS ✅ Rescued, exactly like the hall's own button. Brought also
+   checks them in at that center. If the phone can't reach the hall, the update is **saved on the phone**
+   ("⏳ Saved on this phone") and sent by itself when the phone is back on the hall WiFi.
+3. **↩️ Give back to the hall** with a reason (Road blocked, Need a bigger boat, …). The SOS goes back on
+   every team's list and the hall card shows who gave it back and why.
+4. **Team position.** While the team has an SOS and the app is open on the hall WiFi, the phone sends its
+   GPS to the hall every 30 seconds. The hall card shows "last seen 10:05 PM, 300 m from the SOS".
+
+On the laptop (staff PIN), every SOS card has a team line ("No rescue team yet" or
+"🚑 Bangbang Rescue Team is on the way · since …") and a **Send this team / Change team** picker, so the
+hall can assign or swap a team itself. Every team step is in the card's history with "waiting to upload"
+or "on the website".
+
+**Map.** Above the SOS list: red dots are SOS with no team, orange dots SOS a team has, grey dots rescued,
+blue labels the teams where their phones were last seen, and green dots evacuation centers. Point at a dot
+for details. The street map of the barangay is saved on the laptop the first time it copies the barangay
+while online (about 1 to 2 minutes, a few hundred small pictures in `data/tiles`), or press **Save street
+map**. Without it the map still shows the dots on a blank background. Map data © OpenStreetMap
+contributors; the map library (Leaflet) is in `vendor/leaflet` so nothing is loaded from the internet.
+
+**When the internet comes back**, each claimed or assigned SOS becomes a real dispatch ticket on the website
+(**Operation**) with the real times: assigned to that team, then on scene, then resolved (Brought also puts
+them on **Who has evacuated**). The ticket says "Sent through the barangay hall WiFi hub", and **History**
+lists each step "through the barangay hall WiFi". If the website already has a ticket for that SOS, or
+someone changed the hub's ticket on the website, **the website wins**: the field update is only added to
+the ticket's History as a note.
 
 ## Classroom demo (about 8 minutes)
 
@@ -134,6 +186,10 @@ the order they happened, so the cancel closes the old SOS and the new one stays 
   and the old copy is kept. The hub screen and rescuer phones warn when the copy is over a day old.
 - A staff answer whose SOS never reached the website (canceled first, or cleared) is marked "not sent"
   instead of retrying forever.
+- Team steps are checked by the hall as they arrive: only the team that has the SOS can update it, and an
+  update from a team the hall replaced is refused with a clear message on the phone. A phone's clock can
+  be wrong, so a saved update never lands before what already happened on that SOS.
+- Team positions are only kept while that team has an SOS, and the map shows the last 2 hours.
 - Once uploaded, the hub asks the website what happened to each SOS for a day. An SOS closed or
   cancelled on the website leaves the rescuer list, and the team on it shows on the hub screen.
 
@@ -143,11 +199,15 @@ the order they happened, so the cancel closes the old SOS and the new one stays 
 |---|---|
 | `server.mjs` | The hub server (no packages to install). Port: `HUB_PORT`, default 8787. |
 | `dashboard.html` | The hub screen at `http://localhost:8787`. |
-| `data/barangay.db` | This barangay's offline database (SQLite): `sos_reports`, `residents`, `households`, `household_members`, `evacuation_centers`, `hall_actions`, `meta`. Ignored by git. |
+| `data/barangay.db` | This barangay's offline database (SQLite): `sos_reports`, `residents`, `households`, `household_members`, `evacuation_centers`, `hall_actions`, `rescue_teams`, `rescuers`, `rescuer_devices`, `team_actions`, `team_positions`, `meta`. Ignored by git. |
+| `data/tiles/` | The saved street map (OpenStreetMap pictures). Ignored by git. |
+| `vendor/leaflet/` | The map library (Leaflet 1.9.4, BSD-2-Clause licence in the folder). |
 | `data/hub.json` | The pairing (hub id and secret) and the staff PIN hash. Ignored by git. Delete it to pair again. |
 | `../supabase/migrations/2026120*_*.sql` | The Supabase side (see One-time setup). |
-| App: `src/lib/localHub.js`, `src/components/HubSetting.jsx` | The app's fallback to the hub and the hub address setting. |
+| App: `src/lib/localHub.js`, `src/components/HubSetting.jsx` | The app's fallback to the hub, the team steps saved on the phone, and the hub address setting. |
+| App: `src/app/(rescuer)/hall.jsx` | The rescuer's Hall SOS list with the team buttons. |
 
-Limits: the app uses plain `http` to the laptop. Expo Go allows that on the local network. A release
-build would need cleartext traffic allowed for local addresses. Phones only reach the hub inside the
+Limits: the app uses plain `http` to the laptop. Expo Go allows that. An APK allows it too, because the
+app's `plugins/withHallWifiHttp.js` turns on `usesCleartextTraffic` in every Android build. Team positions
+are only sent while the app is open (no background location). Phones only reach the hub inside the
 router's WiFi range (one router and UPS per hall or evacuation center).
