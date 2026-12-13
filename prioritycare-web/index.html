@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PriorityCare · Sign in</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%23dc2626%22/%3E%3Cpath d=%22M7 3h2v4h4v2H9v4H7V9H3V7h4z%22 fill=%22white%22/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/api-client.js" defer></script>
+  <script src="js/app.js" defer></script>
+</head>
+<body data-page="login">
+  <main class="pc-landing">
+    <div class="pc-login">
+      <div class="pc-landing__head">
+        <h1 class="pc-landing__title">PriorityCare</h1>
+        <p class="pc-landing__sub">Disaster response dispatch and field operations</p>
+      </div>
+
+      <section class="pc-login__card" aria-labelledby="login-title">
+        <div class="pc-login__brand">
+          <span class="pc-topbar__logo" aria-hidden="true">+</span>
+          <div>
+            <h2 id="login-title" class="pc-login__title">Sign in</h2>
+            <p class="pc-login__sub">Use your PriorityCare account</p>
+          </div>
+          <span class="pc-topbar__spacer"></span>
+          <span id="mode-pill" class="pc-mode">Connecting…</span>
+        </div>
+
+        <form id="login-form" class="pc-form" novalidate>
+          <div class="pc-field">
+            <label class="pc-label" for="login-username">Username</label>
+            <input id="login-username" class="pc-input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+          </div>
+          <div class="pc-field">
+            <label class="pc-label" for="login-password">Password</label>
+            <input id="login-password" class="pc-input" name="password" type="password" autocomplete="current-password" required>
+          </div>
+          <div id="login-preview" class="pc-login__preview" aria-live="polite"></div>
+          <p id="login-error" class="pc-field__error pc-login__error" role="alert"></p>
+          <button id="login-submit" type="submit" class="pc-btn pc-btn--primary pc-btn--lg pc-btn--block">Sign in</button>
+        </form>
+
+        <hr class="pc-divider">
+
+        <div class="pc-stack">
+          <span class="pc-panel__title">One-click demo login</span>
+          <div class="pc-demo-grid">
+            <button type="button" class="pc-demo-btn" data-demo="admin" data-testid="demo-admin">
+              <span class="pc-badge pc-badge--role-admin"><span class="pc-dot"></span>Admin Dispatcher</span>
+              <span class="pc-demo-btn__name">Command dashboard</span>
+              <span class="pc-demo-btn__creds">admin / admin123</span>
+            </button>
+            <button type="button" class="pc-demo-btn" data-demo="responder1" data-testid="demo-responder">
+              <span class="pc-badge pc-badge--role-responder"><span class="pc-dot"></span>Field Responder</span>
+              <span class="pc-demo-btn__name">Unit Alpha terminal</span>
+              <span class="pc-demo-btn__creds">responder1 / resp123</span>
+            </button>
+            <button type="button" class="pc-demo-btn" data-demo="resident1" data-testid="demo-resident">
+              <span class="pc-badge pc-badge--role-resident"><span class="pc-dot"></span>Resident</span>
+              <span class="pc-demo-btn__name">Report an emergency</span>
+              <span class="pc-demo-btn__creds">resident1 / res123</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <p class="pc-demo-more">
+        Other demo units (password resp123):
+        <button type="button" data-demo="responder2">Unit Bravo</button>
+        <button type="button" data-demo="responder3">Unit Charlie</button>
+        <button type="button" data-demo="medic1">Med Team 1</button>
+        · Other resident (password res123):
+        <button type="button" data-demo="resident2">Juan Dela Cruz</button>
+      </p>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#020617">
+  <title>PriorityCare · Resident SOS</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%23dc2626%22/%3E%3Cpath d=%22M7 3h2v4h4v2H9v4H7V9H3V7h4z%22 fill=%22white%22/%3E%3C/svg%3E">
+  <!-- Leaflet 1.9.4 (map library, from the unpkg CDN; reporting still works without it) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
+  <script src="js/api-client.js" defer></script>
+  <script src="js/app.js" defer></script>
+  <script src="js/geo.js" defer></script>
+  <script src="js/resident.js" defer></script>
+</head>
+<body data-page="resident" class="pc-terminal-body">
+  <main class="pc-terminal">
+    <!-- Header -->
+    <header class="pc-panel pc-stack">
+      <div class="pc-terminal__header">
+        <div class="pc-stack" style="gap:2px">
+          <span class="pc-panel__title">Resident emergency portal</span>
+          <span id="resident-name" class="pc-terminal__unit">—</span>
+          <span class="pc-small pc-muted">Report an emergency and follow your rescuer live.</span>
+        </div>
+        <div class="pc-stack" style="gap:6px; justify-items:end">
+          <span id="clock" class="pc-terminal__clock"></span>
+        </div>
+      </div>
+      <div class="pc-row pc-row--between">
+        <span id="mode-pill" class="pc-mode">Connecting…</span>
+        <button id="logout-btn" type="button" class="pc-btn pc-btn--sm">Log out</button>
+      </div>
+    </header>
+
+    <!-- Live rescue tracker (shown while a report is open) -->
+    <section id="tracker" class="pc-panel pc-stack--lg" aria-labelledby="tracker-title" hidden>
+      <div class="pc-panel__header" style="margin:0">
+        <h2 id="tracker-title" class="pc-panel__title">Your rescue</h2>
+        <span id="report-tabs" class="pc-row"></span>
+      </div>
+      <div id="rescue-status" aria-live="polite"></div>
+      <div id="track-banner" aria-live="polite"></div>
+      <div id="track-map" class="pc-map pc-map--nav" role="region" aria-label="Live rescue map"></div>
+      <div id="track-legend" class="pc-map-legend"></div>
+      <div id="track-steps"></div>
+      <div id="responder-card"></div>
+      <div class="pc-stack">
+        <span class="pc-panel__title">Messages and notes</span>
+        <form id="update-form" class="pc-note-composer">
+          <label class="pc-sr-only" for="update-text">Send an update to dispatch</label>
+          <textarea id="update-text" class="pc-textarea" maxlength="2000" placeholder="Send an update (e.g. we moved to the 2nd floor)…"></textarea>
+          <button id="update-submit" type="submit" class="pc-btn pc-btn--primary pc-btn--block">Send update</button>
+        </form>
+        <div id="report-notes"></div>
+      </div>
+      <div class="pc-stack">
+        <span class="pc-panel__title">Status timeline</span>
+        <div id="report-timeline"></div>
+      </div>
+      <button id="new-report-btn" type="button" class="pc-btn pc-btn--block">+ Report another emergency</button>
+    </section>
+
+    <!-- SOS report form -->
+    <section id="sos-panel" class="pc-panel pc-stack--lg" aria-labelledby="sos-title">
+      <div class="pc-panel__header" style="margin:0">
+        <h2 id="sos-title" class="pc-panel__title">🆘 Report an emergency</h2>
+        <button id="sos-cancel" type="button" class="pc-btn pc-btn--sm" hidden>Back to my rescue</button>
+      </div>
+      <form id="sos-form" class="pc-stack--lg" novalidate>
+        <div class="pc-stack">
+          <span class="pc-label">1 · Your location</span>
+          <button id="locate-btn" type="button" class="pc-btn pc-btn--primary pc-btn--block pc-locate-btn" data-testid="locate-btn">📍 Use Current Location</button>
+          <div id="loc-banner" class="pc-banner" role="status" hidden></div>
+          <div id="loc-line" class="pc-gps-line is-off"><span class="pc-dot"></span><span data-testid="loc-state">Finding your location…</span></div>
+          <div id="report-map" class="pc-map pc-map--sm" role="region" aria-label="Pin your location"></div>
+          <span class="pc-hint">Tap the map or drag the pin if the location is not exact.</span>
+          <div class="pc-row">
+            <button id="simulate-btn" type="button" class="pc-btn pc-btn--sm">Simulate location</button>
+          </div>
+          <input id="sos-lat" name="lat" type="hidden">
+          <input id="sos-lng" name="lng" type="hidden">
+          <label class="pc-sr-only" for="sos-location">Landmark or address</label>
+          <input id="sos-location" name="location" class="pc-input" maxlength="255" placeholder="Landmark / street / barangay (optional)">
+        </div>
+
+        <fieldset class="pc-stack pc-fieldset">
+          <legend class="pc-label">2 · What is happening?</legend>
+          <div id="type-chips" class="pc-choice-chips"></div>
+        </fieldset>
+
+        <fieldset class="pc-stack pc-fieldset">
+          <legend class="pc-label">3 · How serious?</legend>
+          <div id="severity-chips" class="pc-choice-chips pc-choice-chips--4"></div>
+        </fieldset>
+
+        <div class="pc-form__row">
+          <div class="pc-field">
+            <label class="pc-label" for="sos-victims">People needing help</label>
+            <div class="pc-stepper-input">
+              <button type="button" class="pc-btn" data-step="-1" aria-label="One less">−</button>
+              <input id="sos-victims" name="victimCount" class="pc-input" type="number" min="0" max="10000" step="1" value="1" inputmode="numeric">
+              <button type="button" class="pc-btn" data-step="1" aria-label="One more">+</button>
+            </div>
+          </div>
+          <div class="pc-field">
+            <label class="pc-label" for="sos-condition">Their condition</label>
+            <select id="sos-condition" name="victimCondition" class="pc-select"></select>
+          </div>
+        </div>
+
+        <div class="pc-field">
+          <label class="pc-label" for="sos-details">Details</label>
+          <textarea id="sos-details" name="details" class="pc-textarea" maxlength="2000"
+                    placeholder="What do rescuers need to know? e.g. water rising, 2 children, elderly on wheelchair"></textarea>
+        </div>
+
+        <button id="sos-submit" type="submit" class="pc-btn pc-btn--block pc-sos-btn" data-testid="sos-submit">🆘 SEND SOS</button>
+        <p class="pc-hint">In a life-threatening emergency, also call 911.</p>
+      </form>
+    </section>
+
+    <!-- Past reports -->
+    <section class="pc-panel">
+      <details id="history-panel">
+        <summary>My past reports (<span id="history-count">0</span>)</summary>
+        <div id="history-list" class="pc-stack" style="margin-top: 12px"></div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

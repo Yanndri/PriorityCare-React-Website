@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#020617">
+  <title>PriorityCare · Field Terminal</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%23dc2626%22/%3E%3Cpath d=%22M7 3h2v4h4v2H9v4H7V9H3V7h4z%22 fill=%22white%22/%3E%3C/svg%3E">
+  <!-- Leaflet 1.9.4 (map library, from the unpkg CDN; the terminal still works without it) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
+  <script src="js/api-client.js" defer></script>
+  <script src="js/app.js" defer></script>
+  <script src="js/geo.js" defer></script>
+  <script src="js/responder-nav.js" defer></script>
+  <script src="js/responder.js" defer></script>
+</head>
+<body data-page="responder" class="pc-terminal-body">
+  <main class="pc-terminal">
+    <!-- Unit header -->
+    <header class="pc-panel pc-stack">
+      <div class="pc-terminal__header">
+        <div class="pc-stack" style="gap:2px">
+          <span class="pc-panel__title">Field terminal</span>
+          <span id="unit-name" class="pc-terminal__unit">—</span>
+          <span id="responder-name" class="pc-small pc-muted"></span>
+        </div>
+        <div class="pc-stack" style="gap:6px; justify-items:end">
+          <span id="unit-status"></span>
+          <span id="clock" class="pc-terminal__clock"></span>
+        </div>
+      </div>
+      <div class="pc-row pc-row--between">
+        <span id="mode-pill" class="pc-mode">Connecting…</span>
+        <button id="logout-btn" type="button" class="pc-btn pc-btn--sm">Log out</button>
+      </div>
+    </header>
+
+    <!-- Incoming SOS reports nobody has taken yet -->
+    <section id="incoming-panel" class="pc-panel pc-incoming" aria-labelledby="incoming-title">
+      <div class="pc-panel__header" style="margin:0">
+        <h2 id="incoming-title" class="pc-panel__title">🚨 Incoming · needs help <span id="incoming-count" class="pc-count-pill" data-testid="incoming-count">0</span></h2>
+        <button id="sound-btn" type="button" class="pc-btn pc-btn--sm" aria-pressed="true" title="Alert sound for new SOS reports">🔔 Sound on</button>
+      </div>
+      <p class="pc-small pc-muted" style="margin:0">New resident SOS reports with no unit yet. Claim one to respond, or wait for dispatch to assign it.</p>
+      <div id="incoming-list" class="pc-incoming__list" aria-live="polite"></div>
+      <details id="others-panel" class="pc-others" hidden>
+        <summary>Being handled by other units (<span id="others-count">0</span>)</summary>
+        <div id="others-list" class="pc-stack" style="margin-top:8px"></div>
+      </details>
+    </section>
+
+    <!-- Assignment picker (only when the unit has more than one) -->
+    <nav id="mission-tabs" class="pc-mission-tabs" aria-label="Your assignments" hidden></nav>
+
+    <!-- Current assignment -->
+    <section id="mission" class="pc-panel pc-mission" aria-live="polite">
+      <div class="pc-skeleton" style="height: 120px"></div>
+    </section>
+
+    <!-- Navigation: live GPS, route, evacuation destination -->
+    <section id="nav-panel" class="pc-panel pc-stack--lg" aria-labelledby="nav-title" hidden>
+      <div class="pc-panel__header" style="margin:0">
+        <h2 id="nav-title" class="pc-panel__title">Navigation</h2>
+        <button id="recenter-btn" type="button" class="pc-btn pc-btn--sm">Recenter</button>
+      </div>
+      <div id="gps-banner" class="pc-banner" role="status" hidden></div>
+      <div id="gps-line" class="pc-gps-line is-off"></div>
+      <button id="locate-btn" type="button" class="pc-btn pc-btn--primary pc-btn--block pc-locate-btn" data-testid="locate-btn">📍 Use Current Location</button>
+      <div id="locate-status" class="pc-locate-status" role="status" data-testid="locate-status" hidden></div>
+      <div id="nav-summary" aria-live="polite"></div>
+      <div id="nav-map" class="pc-map pc-map--nav" role="region" aria-label="Navigation map"></div>
+      <div class="pc-row">
+        <button id="gps-btn" type="button" class="pc-btn" aria-pressed="false">Live GPS</button>
+        <button id="sim-btn" type="button" class="pc-btn" aria-pressed="false">Simulate GPS movement</button>
+      </div>
+      <span class="pc-hint">No GPS? Tap the map to set your position by hand.</span>
+      <div id="evac-panel" class="pc-stack" hidden></div>
+    </section>
+
+    <!-- Field notes -->
+    <section id="notes-panel" class="pc-panel pc-stack--lg" hidden>
+      <div class="pc-panel__header" style="margin:0">
+        <h2 class="pc-panel__title">Field notes</h2>
+        <span id="notes-count" class="pc-small pc-muted"></span>
+      </div>
+      <div class="pc-stack">
+        <span class="pc-small pc-muted">Quick notes · one tap sends</span>
+        <div id="quick-notes" class="pc-quick-notes"></div>
+      </div>
+      <form id="note-form" class="pc-note-composer">
+        <label class="pc-sr-only" for="note-text">Field note</label>
+        <textarea id="note-text" class="pc-textarea" maxlength="5000" placeholder="Type a field note…"></textarea>
+        <button id="note-submit" type="submit" class="pc-btn pc-btn--primary pc-btn--block">Add note</button>
+      </form>
+      <div id="note-history"></div>
+    </section>
+
+    <!-- Live feed -->
+    <section id="feed-panel" class="pc-panel" hidden>
+      <div class="pc-panel__header">
+        <h2 class="pc-panel__title">Status timeline</h2>
+      </div>
+      <div id="timeline"></div>
+    </section>
+
+    <!-- Finished work -->
+    <section class="pc-panel">
+      <details id="resolved-panel">
+        <summary>Resolved by your unit (<span id="resolved-count">0</span>)</summary>
+        <div id="resolved-list" class="pc-stack" style="margin-top: 12px"></div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>
