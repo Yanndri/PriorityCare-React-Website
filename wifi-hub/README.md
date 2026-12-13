@@ -47,6 +47,8 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    - `20261209_02_hub_team_sync.sql`: `hub_team_sync`, `hub_team_actions`, `hub_tickets`. Each claimed
      SOS becomes a real dispatch ticket with the real times; later team updates move it forward
    - `20261209_03_hub_admin_check.sql`: `hub_admin_check`, for **Forgot PIN?** (read only)
+   - `20261213_01_relay_ble_sos.sql`: `relay_ble_sos` and the `ble_relay_reports` table, for SOS that hopped
+     phone to phone over Bluetooth and were brought online by a phone with internet
 2. **Router.** The SIM is already inside (behind a sealed cover; leave it closed). Power the router on.
    Load the SIM or use a promo in the Globe At Home app when you want the router itself to have
    internet. Use the WiFi name and key printed on the router's label. Do not write the key in this repo.
@@ -136,6 +138,36 @@ them on **Who has evacuated**). The ticket says "Sent through the barangay hall 
 lists each step "through the barangay hall WiFi". If the website already has a ticket for that SOS, or
 someone changed the hub's ticket on the website, **the website wins**: the field update is only added to
 the ticket's History as a note.
+
+## Bluetooth SOS relay (Android, app open)
+
+For a resident who is out of range of the hall WiFi and has no internet.
+
+1. The resident presses SOS. The app tries the internet, then the hall WiFi. If both fail, it sends the
+   SOS over **Bluetooth** by itself.
+2. Any nearby Android phone with PriorityCare **open** and **Profile → Pass on nearby SOS** on (it is on
+   by default) catches it, keeps it, and passes it on. At most **3 phones** in a chain.
+3. The first phone that reaches the hall WiFi delivers it here (`POST /api/ble-sos`). It shows up on
+   the hall page like any SOS, with the note "Via Bluetooth relay (2 phones)". A phone that has
+   internet instead delivers it to the database (`relay_ble_sos`).
+4. Each SOS has its own id (`ble-…`), so it counts once however many phones bring it.
+5. The resident's screen shows "Heard by 2 nearby phones", then "Passed on over Bluetooth and reached
+   the barangay hall".
+
+What goes over the air is scrambled (AES): only the location, the type of help, the headcount and
+the account id. The hall finds the name in its offline resident list, so the person must be a
+resident of this barangay (or a phone with internet must carry it). The note the resident typed stays
+on their phone. The key is inside every copy of the app, so this hides the SOS from Bluetooth scanner
+apps; it is not strong security.
+
+**Needs:** the APK or a development build (not Expo Go), Bluetooth on, and Nearby devices +
+Location allowed. **Limits:** only while the app is open; iPhones do not relay; about 10 to 30 m
+between phones, less through walls and rain.
+
+**Test with 3 phones:** phone A (resident) with mobile data and WiFi off; phone B halfway, WiFi and
+data off; phone C on the hall WiFi. Keep A and C far apart (another room) so only B hears A. Press
+SOS on A. B's Profile shows "carrying 1 SOS"; walk B next to C, or turn B's WiFi on at the hall. The
+SOS appears on the hall page, and A shows "Heard by …", then "reached the barangay hall".
 
 ## Classroom demo (about 8 minutes)
 

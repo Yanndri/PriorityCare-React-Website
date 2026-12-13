@@ -1012,6 +1012,37 @@ function cleanReport(b) {
   };
 }
 
+// ---------- SOS over Bluetooth ----------
+// Keep in step with the app (src/lib/bleRelay.js) and the database (relay_ble_sos).
+// The key is in every copy of the app: it keeps Bluetooth scanner apps from reading the SOS,
+// it is not strong security.
+const BLE_KEY = Buffer.from('dcc98399d09ae1ce0280b2f4d9018bdb', 'hex');
+const BLE_TYPES = ['FLOOD', 'FIRE', 'MEDICAL', 'TRAPPED', 'OTHER'];
+function bleUnscramble(id, part, buf) {
+  const iv = Buffer.concat([Buffer.from('5043', 'hex'), id, Buffer.from([part]), Buffer.alloc(7)]);
+  const d = crypto.createDecipheriv('aes-128-ctr', BLE_KEY, iv);
+  return Buffer.concat([d.update(buf), d.final()]);
+}
+function readBleSos(aHex, bHex) {
+  const a = /^[0-9a-f]{46}$/i.test(String(aHex || '')) ? Buffer.from(aHex, 'hex') : null;
+  const b = /^[0-9a-f]{38}$/i.test(String(bHex || '')) ? Buffer.from(bHex, 'hex') : null;
+  if (!a || !b) throw new Error('Not a Bluetooth SOS.');
+  if (a[0] >> 4 !== 1) throw new Error('Not a Bluetooth SOS.');
+  const id = a.subarray(1, 7);
+  if (!id.equals(b.subarray(0, 6))) throw new Error('The two halves of this Bluetooth SOS do not match.');
+  const u = bleUnscramble(id, 1, a.subarray(7)).toString('hex');
+  const p = bleUnscramble(id, 2, b.subarray(6));
+  if (p[0] !== 0x50 || p[1] !== 0x43) throw new Error('This Bluetooth SOS could not be unscrambled.');
+  const lat = p.readInt32BE(2) / 1e6; const lng = p.readInt32BE(6) / 1e6;
+  const none = lat === 0 && lng === 0;
+  return {
+    id: id.toString('hex'), hops: a[0] & 15,
+    uid: `${u.slice(0, 8)}-${u.slice(8, 12)}-${u.slice(12, 16)}-${u.slice(16, 20)}-${u.slice(20)}`,
+    lat: none ? null : lat, lng: none ? null : lng,
+    type: BLE_TYPES[p[10]] || 'OTHER', headcount: p[11] || 1, age_min: p[12],
+  };
+}
+
 // ---------- Pairing (staff sign in once while online) ----------
 async function pairHub({ email, password, barangay_id, name }) {
   if (!(await checkOnline())) throw new Error('The laptop needs internet to pair the hub.');
@@ -1056,6 +1087,33 @@ const server = http.createServer(async (req, res) => {
       reports.unshift(rep);
       saveReports();
       console.log(`[SOS] ${rep.type} from ${rep.name || rep.contact} (${rep.headcount || '?'} people)`);
+      setTimeout(syncNow, 100);
+      return send(res, 200, { ok: true, id: rep.id, status: rep.status });
+    }
+
+    // An SOS that hopped phone to phone over Bluetooth (app src/lib/bleRelay.js), brought here by
+    // whichever phone reached the hall WiFi first. Same SOS from several phones counts once.
+    if (req.method === 'POST' && url.pathname === '/api/ble-sos') {
+      const b = await readBody(req);
+      let sos;
+      try { sos = readBleSos(b.a, b.b); } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      const id = `ble-${sos.id}`;
+      const existing = reports.find((r) => r.id === id);
+      if (existing) return send(res, 200, { ok: true, id, status: existing.status, duplicate: true });
+      const person = db.prepare('SELECT * FROM residents WHERE lower(uid) = lower(?)').get(sos.uid);
+      if (!person) return send(res, 404, { ok: false, error: 'This SOS is from someone who is not in this barangay\'s resident list.' });
+      const relayer = /^[0-9a-f-]{36}$/i.test(String(b.relay_uid || '')) ? String(b.relay_uid) : null;
+      const { errors, report } = cleanReport({
+        id, uid: person.uid, contact: person.contact, name: person.name, barangay: hub?.barangay_name || '',
+        type: sos.type, lat: sos.lat, lng: sos.lng, headcount: sos.headcount,
+        note: sos.hops ? `Via Bluetooth relay (${sos.hops} phone${sos.hops === 1 ? '' : 's'})` : 'Via Bluetooth (the resident\'s own phone reached the hall later)',
+        phone_ms: Date.now() - sos.age_min * 60000,
+      });
+      if (errors.length) return send(res, 400, { ok: false, error: `Missing or invalid: ${errors.join(', ')}` });
+      const rep = { ...report, received_ms: Date.now(), status: 'queued', from_ip: req.socket.remoteAddress, via: 'bluetooth', relay_uid: relayer };
+      reports.unshift(rep);
+      saveReports();
+      console.log(`[SOS] ${rep.type} from ${rep.name || rep.contact} over Bluetooth (${sos.hops} phone${sos.hops === 1 ? '' : 's'})`);
       setTimeout(syncNow, 100);
       return send(res, 200, { ok: true, id: rep.id, status: rep.status });
     }
