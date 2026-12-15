@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import L from 'leaflet'
-import { MapContainer, Marker, TileLayer } from 'react-leaflet'
+import { MapContainer, Marker } from 'react-leaflet'
+import { MapTiles } from '../components/MapTiles'
+import { useHallMode } from '../lib/hallModeContext'
 import type { EvacuationCenter, EvacuationCenterResident } from '../types/dashboard'
 import { FacilityForm } from '../components/FacilityForm'
 import { FacilityLocationPicker } from '../components/FacilityLocationPicker'
@@ -57,7 +59,7 @@ function CenterMiniMap({ lat, lng }: { lat: number; lng: number }) {
   return <div className="ec-minimap">
     <MapContainer key={`${lat},${lng}`} center={[lat, lng]} zoom={16} dragging={false} zoomControl={false} scrollWheelZoom={false}
       doubleClickZoom={false} touchZoom={false} keyboard={false} attributionControl={false} style={{ width: '100%', height: '100%' }}>
-      <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+      <MapTiles />
       <Marker position={[lat, lng]} icon={pinIcon} interactive={false} />
     </MapContainer>
   </div>
@@ -65,6 +67,7 @@ function CenterMiniMap({ lat, lng }: { lat: number; lng: number }) {
 
 export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBarangayId = null }: EvacCentersPageProps) {
   const showOnMap = useShowOnMap()
+  const hall = useHallMode()
   const [query, setQuery] = useState('')
   const [groupFilter, setGroupFilter] = useState<Group | null>(null)
   const [closedOpen, setClosedOpen] = useState(false)
@@ -207,7 +210,9 @@ export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBaran
       <div className="dispatch-head">
         <div><h3>Evacuation centers</h3>
           <p className="dispatch-muted">People are sent to the nearest open center with space. Choose a center to see who is staying there.</p></div>
-        <div className="ticket-actions"><button type="button" className="primary-button" onClick={() => setPanel('add')}>+ Add a center</button></div>
+        {hall.on
+          ? <p className="dispatch-muted">Hall mode: centers are view only. Adding or changing a center needs internet; check people in from Operation.</p>
+          : <div className="ticket-actions"><button type="button" className="primary-button" onClick={() => setPanel('add')}>+ Add a center</button></div>}
       </div>
       <div className="op-toolbar">
         <input type="search" className="op-search" placeholder="Find a center or a person staying in one…" aria-label="Find a center or a person" value={query} onChange={(e) => setQuery(e.target.value)} />

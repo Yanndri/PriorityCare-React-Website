@@ -27,6 +27,10 @@ const operationalItems: MenuItem[] = [
   { key: 'activityLogs', label: 'Activity log', group: REVIEW }, // 4.4
 ]
 
+// Hall mode (no internet, data from the hall hub): only these pages work.
+// The rest of the menu is greyed out with "Needs internet".
+export const HALL_MODE_PAGES: MenuKey[] = ['home', 'dispatch', 'preemptiveEvacuation', 'geoMap', 'evacCenters']
+
 export const adminMenuItems: MenuItem[] = [
   { key: 'home', label: 'Today' },
   ...operationalItems,

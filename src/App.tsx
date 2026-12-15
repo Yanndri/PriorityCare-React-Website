@@ -3,7 +3,7 @@ import { ScopeContext } from './lib/scope'
 import { useNavigate } from 'react-router-dom'
 import './App.css'
 
-import { adminMenuItems, menuParent, pageDescriptions, superAdminMenuItems, tabLabels } from './data/dashboardData'
+import { adminMenuItems, HALL_MODE_PAGES, menuParent, pageDescriptions, superAdminMenuItems, tabLabels } from './data/dashboardData'
 
 import type {
   AccountAction,
@@ -16,6 +16,14 @@ import type {
 import { AppHeader } from './components/AppHeader'
 import { Sidebar } from './components/Sidebar'
 import { OperationBar } from './components/OperationBar'
+import { HallModeBar } from './components/HallModeBar'
+import { signedInWithPin } from './lib/hallHub'
+import { fetchDashboardDataFromHub } from './api/hallApi'
+import { HallRescuePage } from './pages/HallRescuePage'
+import { HallEvacuatedPage } from './pages/HallEvacuatedPage'
+import { HallTodayPage } from './pages/HallTodayPage'
+import { useHallSummary } from './lib/useHallSummary'
+import { useHallMode } from './lib/hallModeContext'
 import { useOperationStatus } from './lib/useOperationStatus'
 import { PageTitle } from './components/PageTitle'
 
@@ -74,6 +82,8 @@ type BarangayOption = { barangay_id: number; barangay_name: string }
 // selector, plus the Super Admin management tabs.
 function App({ profile }: AppProps) {
   const navigate = useNavigate()
+  const hall = useHallMode()
+  const hallSummary = useHallSummary(hall.on)
   const isSuperAdmin = profile.role === 'super_admin'
   const menuItems = isSuperAdmin ? superAdminMenuItems : adminMenuItems
 
@@ -151,6 +161,17 @@ function App({ profile }: AppProps) {
 
     async function loadAdminDashboard() {
       try {
+        // Hall mode: no internet, so read this barangay's offline copy from the hall hub.
+        if (hall.on) {
+          const data = await fetchDashboardDataFromHub()
+          if (cancelled) return
+          setAssignedBarangayId(data.barangayId)
+          setAssignedBarangayName(data.barangayName)
+          setDashboardData(data)
+          setDatabaseError(null)
+          return
+        }
+
         // An Admin's scope always comes from their verified profile.
         const barangayId = isSuperAdmin
           ? scope
@@ -220,7 +241,7 @@ function App({ profile }: AppProps) {
 
     // isLoadingDatabase starts as hasSupabaseConfig, so it is
     // already false here; there is nothing to load.
-    if (!hasSupabaseConfig) {
+    if (!hasSupabaseConfig && !hall.on) {
       return
     }
 
@@ -229,13 +250,13 @@ function App({ profile }: AppProps) {
     return () => {
       cancelled = true
     }
-  }, [isSuperAdmin, profile.assignedBarangayId, scope])
+  }, [isSuperAdmin, profile.assignedBarangayId, scope, hall.on])
 
   // Residents, centers and check-ins changed elsewhere (the app, a rescuer, another admin):
   // reload the same scope quietly so lists, occupancy and the verification queue stay current.
   useLiveSignal(['residents', 'accounts', 'centers', 'evacuation', 'shelter_plans'], () => {
     if (assignedBarangayId) void reloadDashboardData().catch(() => { /* keep what is shown */ })
-  }, !isLoadingDatabase)
+  }, !isLoadingDatabase && !hall.on)
 
   function changeScope(next: string) {
     if (!isSuperAdmin || next === scope) return
@@ -244,7 +265,9 @@ function App({ profile }: AppProps) {
   }
 
   async function handleSignOut() {
+    const wasPin = signedInWithPin()
     await signOutStaff()
+    if (wasPin) hall.leaveHallMode()
     navigate(LOGIN_PATH, { replace: true })
   }
 
@@ -256,8 +279,9 @@ function App({ profile }: AppProps) {
       )
     }
 
-    const data =
-      await fetchDashboardDataFromSupabase(assignedBarangayId)
+    const data = hall.on
+      ? await fetchDashboardDataFromHub()
+      : await fetchDashboardDataFromSupabase(assignedBarangayId)
 
     setDashboardData(data)
     setDatabaseError(null)
@@ -467,6 +491,8 @@ function App({ profile }: AppProps) {
 
   // A tab of a merged page (e.g. Missing persons) takes its parent's title and sentence.
   const pageKey = menuParent[activeMenu] ?? activeMenu
+  // Hall mode: pages that need internet show a note instead.
+  const hallBlocked = hall.on && !HALL_MODE_PAGES.includes(activeMenu) && !HALL_MODE_PAGES.includes(pageKey)
   const activeTitle =
     menuItems.find((item) => item.key === pageKey)?.label ??
     'Dashboard'
@@ -525,6 +551,7 @@ function App({ profile }: AppProps) {
           <span className="header-scope">Barangay <strong>{scopeLabel || '…'}</strong></span>
         )}
       />
+      <HallModeBar />
       <OperationBar active={operation.active} onOpen={() => setActiveMenu('dispatch')} />
 
       <div className="app-layout">
@@ -533,7 +560,12 @@ function App({ profile }: AppProps) {
           subtitle={isSuperAdmin ? 'Super Admin' : 'Admin Dashboard'}
           activeMenu={activeMenu}
           onMenuChange={(menu) => { setMapPin(null); setActiveMenu(menu) }}
-          badges={{
+          onlyItems={hall.on ? HALL_MODE_PAGES : null}
+          badges={hall.on ? {
+            dispatch: hallSummary.summary?.waiting
+              ? { text: `${hallSummary.summary.waiting} SOS`, tone: 'urgent' as const }
+              : { text: 'Hall', tone: 'quiet' as const },
+          } : {
             ...(operation.waitingAlarms ? { disasterEvents: { text: String(operation.waitingAlarms), tone: 'urgent' as const } } : {}),
             dispatch: operation.active.length
               ? { text: 'Active', tone: 'urgent' as const }
@@ -544,7 +576,7 @@ function App({ profile }: AppProps) {
         <main className="page-content">
           {isManagementTab ? (
             <>
-              {activeMenu === 'adminAccounts' && (
+              {!hallBlocked && activeMenu === 'adminAccounts' && (
                 <SubTabs
                   label="Accounts and barangays"
                   parts={[
@@ -577,7 +609,7 @@ function App({ profile }: AppProps) {
           {activeMenu !== 'geoMap' && <PageTitle
             title={activeTitle}
             description={pageDescriptions[pageKey]}
-            onExportReport={activeMenu !== 'home' ? undefined : () =>
+            onExportReport={activeMenu !== 'home' || hall.on ? undefined : () =>
               exportReport({
                 stats,
                 residents: liveResidents,
@@ -589,7 +621,20 @@ function App({ profile }: AppProps) {
             }
           />}
 
-          {activeMenu === 'home' && (
+          {hallBlocked && (
+            <section className="panel hall-needs-internet" role="note">
+              <h3>Needs internet</h3>
+              <p>This page works only online. In Hall mode you can use Today, Operation (Rescue requests and Who has evacuated), Map and Evacuation centers.</p>
+              <button type="button" className="secondary-button" onClick={() => setActiveMenu('home')}>Go to Today</button>
+            </section>
+          )}
+
+          {activeMenu === 'home' && hall.on && (
+            <HallTodayPage summary={hallSummary.summary} error={hallSummary.error} barangayName={assignedBarangayName || 'the barangay'}
+              centers={liveEvacuationCenters} onOpen={setActiveMenu} />
+          )}
+
+          {activeMenu === 'home' && !hall.on && (
             <HomePage
               evacuationCenters={liveEvacuationCenters}
               scopeBarangayId={scopeBarangayId}
@@ -602,7 +647,7 @@ function App({ profile }: AppProps) {
           )}
 
 
-          {(activeMenu === 'verification' || activeMenu === 'population') && (() => {
+          {!hallBlocked && (activeMenu === 'verification' || activeMenu === 'population') && (() => {
             const t = tabsOf()
             return <SubTabs label={t.label} active={t.active} onChange={t.onChange} parts={[
               { key: 'verification', label: tabLabels.verification!, content: (
@@ -640,33 +685,35 @@ function App({ profile }: AppProps) {
               isSuperAdmin={isSuperAdmin} assignedBarangayName={assignedBarangayName} />
           )}
 
-          {activeMenu === 'disasterEvents' && <DisasterEventsPage />}
+          {!hallBlocked && activeMenu === 'disasterEvents' && <DisasterEventsPage />}
 
           {(activeMenu === 'dispatch' || activeMenu === 'preemptiveEvacuation' || activeMenu === 'rescueReconciliation') && (() => {
             const t = tabsOf()
             return <>
-              {!operation.active.length && (
+              {!operation.active.length && !hall.on && (
                 <p className="operation-idle" role="note">
                   No disaster is declared right now. Rescue requests can still come in from SOS calls; to start an operation, answer a report on the Alarms page.
                 </p>
               )}
               <SubTabs label={t.label} active={t.active} onChange={t.onChange} parts={[
-                { key: 'dispatch', label: tabLabels.dispatch!, content: <DispatchPage residents={liveResidents} onOpenMissing={() => setActiveMenu('rescueReconciliation')} /> },
-                { key: 'preemptiveEvacuation', label: tabLabels.preemptiveEvacuation!, content: <PreemptiveEvacuationPage scopeBarangayId={scopeBarangayId} /> },
-                { key: 'rescueReconciliation', label: tabLabels.rescueReconciliation!, content: <RescueReconciliationPage /> },
+                { key: 'dispatch', label: tabLabels.dispatch!, content: hall.on ? <HallRescuePage onSaved={() => void reloadDashboardData().catch(() => undefined)} /> : <DispatchPage residents={liveResidents} onOpenMissing={() => setActiveMenu('rescueReconciliation')} /> },
+                { key: 'preemptiveEvacuation', label: tabLabels.preemptiveEvacuation!, content: hall.on ? <HallEvacuatedPage onSaved={() => void reloadDashboardData().catch(() => undefined)} /> : <PreemptiveEvacuationPage scopeBarangayId={scopeBarangayId} /> },
+                { key: 'rescueReconciliation', label: tabLabels.rescueReconciliation!, content: hall.on
+                  ? <section className="panel hall-needs-internet" role="note"><h3>Needs internet</h3><p>Missing persons reports work only online. Use Rescue requests and Who has evacuated for now.</p></section>
+                  : <RescueReconciliationPage /> },
               ]} />
             </>
           })()}
 
-          {activeMenu === 'responderTeams' && <DispatchPage view="units" residents={liveResidents} />}
+          {!hallBlocked && activeMenu === 'responderTeams' && <DispatchPage view="units" residents={liveResidents} />}
 
-          {activeMenu === 'reports' && (
+          {!hallBlocked && activeMenu === 'reports' && (
             <ReportsPage />
           )}
 
-          {activeMenu === 'dataMining' && <DataMiningPage residents={liveResidents} centers={liveEvacuationCenters} />}
+          {!hallBlocked && activeMenu === 'dataMining' && <DataMiningPage residents={liveResidents} centers={liveEvacuationCenters} />}
 
-          {activeMenu === 'activityLogs' && <AuditTrailPanel key={assignedBarangayId ?? 'all'} />}
+          {!hallBlocked && activeMenu === 'activityLogs' && <AuditTrailPanel key={assignedBarangayId ?? 'all'} />}
 
 
           {activeMenu === 'evacCenters' && (

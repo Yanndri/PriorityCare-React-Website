@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { MapContainer, TileLayer, Marker, Popup, CircleMarker, Tooltip, useMap } from 'react-leaflet'
+import { MapContainer, Marker, Popup, CircleMarker, Tooltip, useMap } from 'react-leaflet'
+import { MapTiles } from '../components/MapTiles'
 import type { MapPin } from '../lib/showOnMap'
 import * as L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { hasSupabaseConfig, supabase } from '../lib/supabaseClient'
 import { useLiveSignal } from '../lib/useLiveSignal'
+import { useHallMode } from '../lib/hallModeContext'
+import { hubFetch } from '../lib/hallHub'
 import type { EvacuationCenter, Resident } from '../types/dashboard'
 import { HazardPinsLayer } from '../components/HazardPinsLayer'
 import { DisasterEventMarkers } from '../components/DisasterEventMarkers'
@@ -111,10 +114,32 @@ async function loadActiveSos(barangayId: number | null): Promise<SosAlert[]> {
   return data ?? []
 }
 
+// Hall mode: the SOS and the rescue teams' last positions, from the hall hub.
+type HubTeamPosition = { rescuer_uid: string; name: string | null; team_name: string | null; lat: number; lng: number; at_ms: number }
+type HubMapState = {
+  reports: Array<{ id: string; kind: string; uid?: string; type?: string; lat?: number | null; lng?: number | null; headcount?: number | null
+    note?: string; received_ms: number; status: string; hall?: { status: string } | null; team?: { status: string } | null }>
+  positions: HubTeamPosition[]
+}
+async function loadHallMap(): Promise<{ sos: SosAlert[]; teams: HubTeamPosition[] }> {
+  const s = await hubFetch<HubMapState>('/api/state')
+  const open = s.reports.filter((r) => r.kind !== 'cancel' && ['queued', 'synced'].includes(r.status)
+    && r.hall?.status !== 'rescued' && !['rescued', 'brought'].includes(r.team?.status || ''))
+  return {
+    sos: open.map((r) => ({ alert_id: r.id, resident_uid: r.uid, alert_type: r.type, alert_level: null, latitude: r.lat,
+      longitude: r.lng, headcount: r.headcount, note: r.note || null, created_at: new Date(r.received_ms).toISOString() })),
+    teams: s.positions,
+  }
+}
+
+const teamIcon = L.divIcon({ className: 'map-team-pin', html: '<span>🚑</span>', iconSize: [28, 28], iconAnchor: [14, 14] })
+
 export function GeoMapPage({ residents = [], centers = [], focusBarangayId = null, isSuperAdmin = false, assignedBarangayName = null, pin = null }: GeoMapPageProps) {
   const barangayView = useBarangayView(focusBarangayId)
   const view: { center: [number, number]; zoom: number } = pin ? { center: [pin.lat, pin.lng], zoom: 18 } : barangayView
   const [sos, setSos] = useState<SosAlert[]>([])
+  const hall = useHallMode()
+  const [teams, setTeams] = useState<HubTeamPosition[]>([])
 
   // What is switched on. Everything starts on except the heatmap.
   const [levels, setLevels] = useState<Record<TriageLevel, boolean>>({ red: true, yellow: true, green: true })
@@ -124,10 +149,17 @@ export function GeoMapPage({ residents = [], centers = [], focusBarangayId = nul
 
   useEffect(() => {
     let active = true
+    if (hall.on) {
+      // No internet: the hall hub has the SOS. Look again every 5 seconds.
+      const load = () => loadHallMap().then(m => { if (active) { setSos(m.sos); setTeams(m.teams) } }).catch(() => undefined)
+      void load()
+      const timer = setInterval(load, 5000)
+      return () => { active = false; clearInterval(timer) }
+    }
     loadActiveSos(focusBarangayId).then(rows => { if (active) setSos(rows) }).catch(() => undefined)
     return () => { active = false }
-  }, [focusBarangayId])
-  useLiveSignal(['sos', 'tickets'], () => { loadActiveSos(focusBarangayId).then(setSos).catch(() => undefined) })
+  }, [focusBarangayId, hall.on])
+  useLiveSignal(['sos', 'tickets'], () => { loadActiveSos(focusBarangayId).then(setSos).catch(() => undefined) }, !hall.on)
 
   // Make the map fill the window below where it starts, so the page does not scroll.
   // Re-measured whenever the page above it changes size (e.g. the scope bar finishes loading).
@@ -167,15 +199,22 @@ export function GeoMapPage({ residents = [], centers = [], focusBarangayId = nul
               style={{ width: '100%', height: '100%' }}>
               <MapFocus center={view.center} zoom={view.zoom} />
               <RefitOnResize trigger={`${sideOpen}-${height}`} />
-              <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+              <MapTiles />
 
               {!pin && <StartOnBarangay name={isSuperAdmin ? null : assignedBarangayName} />}
               {pin && <CircleMarker center={[pin.lat, pin.lng]} radius={14} pathOptions={{ color: '#c81e1e', weight: 3, fillOpacity: 0.15 }}>
                 <Tooltip permanent direction="top" offset={[0, -14]}>{pin.label}</Tooltip>
               </CircleMarker>}
               {heat !== 'off' && <SpatialHeatmapLayer residents={residents} kind={heat} />}
-              {show.disasters && <DisasterEventMarkers />}
-              {show.hazards && <HazardPinsLayer />}
+              {show.disasters && !hall.on && <DisasterEventMarkers />}
+              {show.hazards && !hall.on && <HazardPinsLayer />}
+              {hall.on && teams.map(t => (
+                <Marker key={`team-${t.rescuer_uid}`} position={[t.lat, t.lng]} icon={teamIcon} zIndexOffset={900}>
+                  <Tooltip direction="top" offset={[0, -12]}>
+                    {t.team_name || 'Rescue team'}{t.name ? ` (${t.name})` : ''} · {timeAgo(new Date(t.at_ms).toISOString())}
+                  </Tooltip>
+                </Marker>
+              ))}
               <TriagePinsLayer pins={householdPins.filter(p => levels[p.triage])} />
 
               {show.centers && openCenters.map(center => (
@@ -238,6 +277,10 @@ export function GeoMapPage({ residents = [], centers = [], focusBarangayId = nul
               <input type="checkbox" checked={show.centers} onChange={() => toggle('centers')} />
               <span className="map-key map-key-center" /><span>Evacuation centers</span><strong>{openCenters.length}</strong>
             </label>
+            {hall.on ? <>
+              <p className="map-side-note">🚑 Rescue teams: {teams.length} sharing their location with the hall.</p>
+              <p className="map-side-note">Hazard reports and declared disasters need internet.</p>
+            </> : <>
             <label className="map-toggle">
               <input type="checkbox" checked={show.hazards} onChange={() => toggle('hazards')} />
               <span className="map-key map-key-hazard" /><span>Hazard reports</span>
@@ -246,12 +289,13 @@ export function GeoMapPage({ residents = [], centers = [], focusBarangayId = nul
               <input type="checkbox" checked={show.disasters} onChange={() => toggle('disasters')} />
               <span className="map-key map-key-disaster" /><span>Declared disasters</span>
             </label>
+            </>}
 
             <h2>Heatmap</h2>
             <select className="map-select" value={heat} onChange={e => setHeat(e.target.value as typeof heat)} aria-label="Heatmap">
               <option value="off">Off</option>
               <option value="vulnerability">Where vulnerable residents live</option>
-              <option value="incidents">Where incidents happened (48 h)</option>
+              {!hall.on && <option value="incidents">Where incidents happened (48 h)</option>}
             </select>
             {heat !== 'off' && (
               <div className="map-ramp">

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import L from 'leaflet'
-import { MapContainer, Marker, TileLayer, Tooltip, useMapEvents } from 'react-leaflet'
+import { MapContainer, Marker, Tooltip, useMapEvents } from 'react-leaflet'
+import { MapTiles } from './MapTiles'
 import { useBarangayView, CORDOVA_MAP_LIMITS } from '../lib/barangayCenters'
 import { MapFocus } from './MapFocus'
 import { isInCordova, OUTSIDE_CORDOVA, useBarangayBorders } from '../utils/barangayBorders'
@@ -60,7 +61,7 @@ export function DisasterAreaPicker({ barangayId, latitude, longitude, disabled, 
       {outside && <p className="facility-picker-hint" role="alert">{OUTSIDE_CORDOVA}</p>}
       <div className="facility-picker-map">
         <MapContainer {...CORDOVA_MAP_LIMITS} center={point ?? view.center} zoom={view.zoom} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
-          <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          <MapTiles />
           <MapFocus center={view.center} zoom={view.zoom} />
           <ClickToPlace disabled={disabled} onPlace={place} />
           {point && (

@@ -596,12 +596,43 @@ function unlocked(req) {
   if (exp < Date.now()) { sessions.delete(token); return false; }
   return true;
 }
-function residentsList(q) {
+function residentsList(q, limit = 200) {
   const term = `%${String(q || '').trim().toLowerCase()}%`;
   const rows = db.prepare(`SELECT uid, name, contact, verified, sitio, address, landmark, mobility, is_pregnant, needs, household_id
     FROM residents WHERE lower(coalesce(name,'')) LIKE ? OR coalesce(contact,'') LIKE ? OR lower(coalesce(sitio,'')) LIKE ? OR lower(coalesce(address,'')) LIKE ?
-    ORDER BY name LIMIT 200`).all(term, term, term, term);
+    ORDER BY name LIMIT ?`).all(term, term, term, term, limit);
   return rows.map((r) => ({ ...r, verified: !!r.verified, is_pregnant: !!r.is_pregnant, household: householdOf(r.household_id) }));
+}
+
+// Hall mode on the website: everything the admin dashboard needs to open offline, read from this
+// barangay's offline copy. Read only. Check-ins at the hall count toward each center's occupancy.
+function hallSnapshot() {
+  const members = db.prepare('SELECT * FROM household_members ORDER BY name').all();
+  const byHousehold = new Map();
+  for (const m of members) {
+    if (!byHousehold.has(m.household_id)) byHousehold.set(m.household_id, []);
+    byHousehold.get(m.household_id).push({ ...m, is_pregnant: !!m.is_pregnant });
+  }
+  const households = new Map(db.prepare('SELECT * FROM households').all().map((h) => [h.household_id, h]));
+  const residents = db.prepare('SELECT * FROM residents ORDER BY name').all().map(({ contact_key, ...r }) => {
+    const h = households.get(r.household_id);
+    return {
+      ...r, verified: !!r.verified, is_pregnant: !!r.is_pregnant,
+      household: h ? { name: h.name, head_uid: h.head_uid, sitio: h.sitio, house_type: h.house_type, floor_level: h.floor_level } : null,
+      members: byHousehold.get(r.household_id) || [],
+    };
+  });
+  const checkins = db.prepare(`SELECT center_id, center_name, resident_uid, resident_name, household_id, headcount, created_ms
+    FROM hall_actions WHERE kind = 'checkin' ORDER BY created_ms`).all();
+  const centers = db.prepare('SELECT * FROM evacuation_centers ORDER BY name').all().map((c) => {
+    const here = checkins.filter((x) => (x.center_id != null ? x.center_id === c.center_id : x.center_name === c.name));
+    return { ...c, occupied: here.reduce((n, x) => n + (Number(x.headcount) || 0), 0), checkins: here };
+  });
+  return {
+    barangay: hub ? { barangay_id: hub.barangay_id, barangay_name: hub.barangay_name } : null,
+    copied_at: getMeta('snapshot_ms') ? Number(getMeta('snapshot_ms')) : null,
+    residents, centers,
+  };
 }
 
 // ---------- Rescuer phones: "Connect to hall" (rescuers offline, step 2) ----------
@@ -1222,7 +1253,7 @@ const server = http.createServer(async (req, res) => {
       const open = unlocked(req);
       return send(res, 200, {
         ...state, port: PORT, addresses: lanAddresses(), fixed_ip: FIXED_IP,
-        hub: hub ? { hub_id: hub.hub_id, name: hub.name, barangay_name: hub.barangay_name, paired_at: hub.paired_at } : null,
+        hub: hub ? { hub_id: hub.hub_id, name: hub.name, barangay_id: hub.barangay_id, barangay_name: hub.barangay_name, paired_at: hub.paired_at } : null,
         pin_set: !!hub?.pin_hash, unlocked: open,
         // Resident details (name, address, household) only after the staff PIN.
         reports: reports.map(({ from_ip, ...r }) => {
@@ -1274,13 +1305,33 @@ const server = http.createServer(async (req, res) => {
       checkPin(String((await readBody(req)).pin || ''));
       return send(res, 200, { ok: true, token: newSession() });
     }
+    // Hall mode on the website: an admin who is signed in to the website (while there is internet)
+    // gets a staff token ahead of time, so the website keeps working from the hub when the internet
+    // drops. Same check as Forgot PIN: an active admin of this hub's barangay (or a super admin).
+    if (req.method === 'POST' && url.pathname === '/api/unlock/admin') {
+      if (!hub) return send(res, 400, { ok: false, error: 'Pair the hub first.' });
+      const accessToken = String((await readBody(req)).access_token || '');
+      if (!accessToken) return send(res, 400, { ok: false, error: 'Sign in to the website first.' });
+      let out;
+      try { out = await sb('/rest/v1/rpc/hub_admin_check', { token: accessToken, body: { p_hub_id: hub.hub_id, p_key: hub.secret } }); }
+      catch (e) {
+        if (!e.status) throw bad(503, 'No internet on this laptop right now. Use the staff PIN instead.');
+        throw bad(403, /administrator/i.test(e.message) ? 'That account is not an admin of this barangay.' : e.message);
+      }
+      console.log(`[PIN] Website Hall mode unlocked for ${out?.admin || 'a barangay admin'}.`);
+      return send(res, 200, { ok: true, admin: out?.admin || 'Barangay admin', token: newSession() });
+    }
     if (req.method === 'POST' && url.pathname === '/api/lock') {
       sessions.delete(String(req.headers['x-hub-token'] || ''));
       return send(res, 200, { ok: true });
     }
+    if (req.method === 'GET' && url.pathname === '/api/hall/snapshot') {
+      if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN first.' });
+      return send(res, 200, { ok: true, ...hallSnapshot() });
+    }
     if (req.method === 'GET' && url.pathname === '/api/residents') {
       if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN to see residents.' });
-      return send(res, 200, { ok: true, residents: residentsList(url.searchParams.get('q')).map((r) => ({ ...r, checkins: checkinsForResident(r.uid) })) });
+      return send(res, 200, { ok: true, residents: residentsList(url.searchParams.get('q'), url.searchParams.get('all') === '1' ? 20000 : 200).map((r) => ({ ...r, checkins: checkinsForResident(r.uid) })) });
     }
     if (req.method === 'POST' && (url.pathname === '/api/hall-status' || url.pathname === '/api/checkin')) {
       if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN first.' });

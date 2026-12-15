@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import L from 'leaflet'
-import { CircleMarker, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet'
+import { CircleMarker, MapContainer, Marker, Tooltip, useMap, useMapEvents } from 'react-leaflet'
+import { MapTiles } from './MapTiles'
 import { CORDOVA_CENTER, CORDOVA_MAP_LIMITS, MUNICIPAL_ZOOM, inCordovaBox } from '../lib/barangayCenters'
 import { DisasterEventMarkers } from './DisasterEventMarkers'
 import { HazardPinsLayer } from './HazardPinsLayer'
@@ -76,7 +77,7 @@ export function TicketLocationMap({ latitude, longitude, home, fixed = false, on
         {/* A fixed SOS view has no Cordova limits, so an SOS sent from just outside still shows. */}
         <MapContainer key={locked ? `${latitude},${longitude}` : 'pick'} {...(locked ? {} : CORDOVA_MAP_LIMITS)} {...view} {...still}
           style={{ width: '100%', height: '100%' }}>
-          <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          <MapTiles />
           {/* Same layers as the Geo Map: active disasters and open hazard reports, for context. */}
           <DisasterEventMarkers />
           <HazardPinsLayer />

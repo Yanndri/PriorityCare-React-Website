@@ -245,3 +245,9 @@
 .ec-page .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .unit-search { margin: 10px 0 14px; }
 .member-summary li.member-hit { font-weight: 700; background: #fef9c3; border-radius: 4px; }
+
+/* Hall mode rescue list (HallRescuePage) */
+.hall-sos-row { display: block; width: 100%; text-align: left; font: inherit; cursor: pointer; }
+.hall-sos-row.selected { outline: 2px solid #2563eb; outline-offset: 1px; }
+.hall-sos-row:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.hall-sos-members { margin: 4px 0 8px 18px; font-size: 13px; color: #334155; }

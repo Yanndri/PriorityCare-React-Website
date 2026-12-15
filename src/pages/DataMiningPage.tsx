@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Circle, CircleMarker, MapContainer, TileLayer, Tooltip, useMap } from 'react-leaflet'
+import { Circle, CircleMarker, MapContainer, Tooltip, useMap } from 'react-leaflet'
+import { MapTiles } from '../components/MapTiles'
 import type { LatLngBoundsExpression } from 'leaflet'
 import type { EvacuationCenter, Resident } from '../types/dashboard'
 import { CORDOVA_MAP_LIMITS } from '../lib/barangayCenters'
@@ -109,7 +110,7 @@ function PriorityZonesPanel({ residents, centers, active }: { residents: Residen
 
       <div className="analytics-map">
         <MapContainer {...CORDOVA_MAP_LIMITS} center={DEFAULT_VIEW} zoom={14} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
-          <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          <MapTiles />
           <FitToData bounds={bounds} active={active} />
           {zones.map((z, i) => (
             <Circle key={z.label} center={[z.lat, z.lng]} radius={z.radiusKm * 1000 + 30}
