@@ -7,6 +7,7 @@ import { hubFetch } from '../lib/hallHub'
 import { hallConstraint } from '../api/hallApi'
 import { useShowOnMap } from '../lib/showOnMap'
 import { HallCheckInPanel } from '../components/HallCheckInPanel'
+import { TicketLocationMap } from '../components/TicketLocationMap'
 import './DispatchPage.css'
 
 type Who = {
@@ -133,7 +134,7 @@ export function HallRescuePage({ onSaved }: { onSaved?: () => void }) {
           <span className="dispatch-muted">{new Date(r.received_ms).toLocaleString()} · {ago(r.received_ms, now)}</span>
         </div>
         <h3 style={{ margin: '6px 0' }}>{title(r)}</h3>
-        {!w?.found && <p className="dispatch-muted">This number is not in the hall's copy of residents. Call them to check.</p>}
+        {!w?.found && <p className="dispatch-muted">This number is not in this barangay's copy of residents, so they may live in another barangay or be visiting. Still help them, and call to check who they are.</p>}
         <p className="dispatch-muted">
           {r.contact && <>📞 <a href={`tel:${r.contact}`}>{r.contact}</a> · </>}
           {r.headcount ? `${r.headcount} people` : 'Headcount not given'}
@@ -160,6 +161,9 @@ export function HallRescuePage({ onSaved }: { onSaved?: () => void }) {
             📍 {r.lat.toFixed(5)}, {r.lng.toFixed(5)}{' '}
             {showOnMap && <button type="button" className="link-button" onClick={() => showOnMap({ lat: r.lat!, lng: r.lng!, label: title(r) || 'SOS' })}>See on map</button>}
           </p>
+        )}
+        {r.lat != null && r.lng != null && (
+          <div className="op-map"><TicketLocationMap latitude={String(r.lat)} longitude={String(r.lng)} fixed onChange={() => { /* view only */ }} /></div>
         )}
 
         <p style={{ marginTop: 10 }}>

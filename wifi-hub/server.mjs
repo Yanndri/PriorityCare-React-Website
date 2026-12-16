@@ -390,6 +390,16 @@ async function uploadHallActions() {
 // the website wins and the update is kept as a note on the ticket (see hub_team_sync).
 const TEAM_DONE = ['created', 'updated', 'older', 'noted', 'skipped'];
 const markTeam = db.prepare('UPDATE team_actions SET upload_status = ?, upload_result = ?, uploaded_ms = ? WHERE id = ?');
+// The website keeps team updates under a UUID. Rescuer phones make ids like "app-mxob35t6-q92ufuli",
+// so those are turned into a UUID made from the id: the same id always gives the same UUID, so a resend
+// is still recognised as a duplicate.
+function uploadId(id) {
+  if (UUID_RE.test(id)) return id;
+  const h = crypto.createHash('sha256').update(`team-action:${id}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h[16], 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+// Updates refused before this fix (only because of their id) are tried again once.
+db.prepare("UPDATE team_actions SET upload_status = 'pending', upload_result = NULL WHERE upload_status = 'failed' AND upload_result LIKE '%uuid%'").run();
 async function uploadTeamActions() {
   for (const a of db.prepare("SELECT id, report_id FROM team_actions WHERE upload_status = 'pending'").all()) {
     const rep = reports.find((r) => r.id === a.report_id);
@@ -403,13 +413,15 @@ async function uploadTeamActions() {
         p_hub_id: hub.hub_id,
         p_key: hub.secret,
         p_actions: batch.map((a) => ({
-          id: a.id, kind: a.kind, report_id: a.report_id, unit_id: a.unit_id, rescuer_uid: a.rescuer_uid,
+          id: uploadId(a.id), kind: a.kind, report_id: a.report_id, unit_id: a.unit_id, rescuer_uid: a.rescuer_uid,
           center_name: a.center_name, reason: a.reason, created_ms: a.created_ms,
         })),
       },
     });
-    for (const r of out?.results || []) {
-      if (!r.id) continue;
+    const byUpload = new Map(batch.map((a) => [uploadId(a.id), a.id]));
+    for (const res of out?.results || []) {
+      if (!res.id) continue;
+      const r = { ...res, id: byUpload.get(res.id) || res.id }; // back to this laptop's id
       if (r.result === 'retry') {
         const a = batch.find((x) => x.id === r.id);
         const rep = a && reports.find((x) => x.id === a.report_id);
@@ -978,6 +990,25 @@ async function saveMapTiles() {
   }
 }
 
+// Check-ins of people who are not in this barangay's copy (a visitor, or a resident of another barangay
+// who sent an SOS here), newest check-in per person, so Who has evacuated can still list them.
+function othersCheckedIn() {
+  const rows = db.prepare(`SELECT report_id, resident_uid, resident_name, center_name, headcount, created_ms, upload_status, upload_result
+    FROM hall_actions WHERE kind = 'checkin' AND (resident_uid IS NULL OR resident_uid NOT IN (SELECT uid FROM residents))
+    ORDER BY created_ms DESC`).all();
+  const people = new Map();
+  for (const r of rows) {
+    const key = r.resident_uid || r.report_id || r.resident_name || '';
+    if (!people.has(key)) {
+      const rep = r.report_id ? reports.find((x) => x.id === r.report_id && x.kind !== 'cancel') : null;
+      people.set(key, { key, report_id: r.report_id, resident_uid: r.resident_uid, name: r.resident_name || rep?.name || 'Resident',
+        contact: rep?.contact || null, checkins: [] });
+    }
+    const { report_id, resident_uid, resident_name, ...c } = r;
+    people.get(key).checkins.push(c);
+  }
+  return [...people.values()];
+}
 const checkinsForResident = (uid) => db.prepare("SELECT center_name, headcount, created_ms, upload_status, upload_result FROM hall_actions WHERE kind = 'checkin' AND resident_uid = ? ORDER BY created_ms DESC").all(uid || '');
 const centersList = () => db.prepare("SELECT center_id, name, capacity, status FROM evacuation_centers ORDER BY name").all()
   .filter((c) => !/closed|inactive/i.test(c.status || ''));
@@ -1331,7 +1362,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/residents') {
       if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN to see residents.' });
-      return send(res, 200, { ok: true, residents: residentsList(url.searchParams.get('q'), url.searchParams.get('all') === '1' ? 20000 : 200).map((r) => ({ ...r, checkins: checkinsForResident(r.uid) })) });
+      return send(res, 200, { ok: true, residents: residentsList(url.searchParams.get('q'), url.searchParams.get('all') === '1' ? 20000 : 200).map((r) => ({ ...r, checkins: checkinsForResident(r.uid) })),
+        others: othersCheckedIn() });
     }
     if (req.method === 'POST' && (url.pathname === '/api/hall-status' || url.pathname === '/api/checkin')) {
       if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN first.' });

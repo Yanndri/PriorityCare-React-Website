@@ -12,6 +12,9 @@ type HubResident = {
   uid: string; name: string | null; contact: string | null; sitio: string | null; address: string | null
   mobility: string | null; household: { name: string | null } | null; checkins: Checkin[]
 }
+// Checked in at the hall but not in this barangay's copy (a visitor, or someone from another barangay).
+type HubOther = { key: string; report_id: string | null; resident_uid: string | null; name: string; contact: string | null; checkins: Checkin[] }
+type Checking = { name: string; residentUid: string | null; reportId: string | null }
 
 const UPLOAD_TEXT: Record<string, string> = { pending: 'waiting to upload', uploaded: 'uploaded', failed: 'upload failed' }
 type Filter = 'all' | 'in' | 'not'
@@ -22,12 +25,14 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
-  const [checking, setChecking] = useState<HubResident | null>(null)
+  const [others, setOthers] = useState<HubOther[]>([])
+  const [checking, setChecking] = useState<Checking | null>(null)
 
   const load = useCallback(async () => {
     try {
-      const out = await hubFetch<{ residents: HubResident[] }>('/api/residents?q=&all=1')
+      const out = await hubFetch<{ residents: HubResident[]; others?: HubOther[] }>('/api/residents?q=&all=1')
       setResidents(out.residents)
+      setOthers(out.others ?? [])
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not reach the hall hub.')
@@ -51,7 +56,13 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
     })
   }, [residents, search, filter])
 
-  const inCenters = (residents ?? []).reduce((n, r) => n + (r.checkins[0]?.headcount || 0), 0)
+  const shownOthers = useMemo(() => {
+    if (filter === 'not') return []
+    const term = search.trim().toLowerCase()
+    return others.filter((o) => !term || [o.name, o.contact, o.checkins[0]?.center_name].some((v) => String(v || '').toLowerCase().includes(term)))
+  }, [others, search, filter])
+
+  const inCenters = [...(residents ?? []), ...others].reduce((n, r) => n + (r.checkins[0]?.headcount || 0), 0)
   const checkedIn = (residents ?? []).filter((r) => r.checkins.length).length
 
   return <section className="panel catchment-panel">
@@ -61,7 +72,7 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
     </div>
     <p className="catchment-muted">
       Hall mode: check-ins done here are saved on the hall hub and sent to the website when the internet is back.
-      {residents && <> {checkedIn} of {residents.length} residents checked in · {inCenters} people in centers.</>}
+      {residents && <> {checkedIn} of {residents.length} residents checked in{others.length ? `, plus ${others.length} not in the hall's copy` : ''} · {inCenters} people in centers.</>}
     </p>
     {error && <p role="alert" className="dashboard-error">{error}</p>}
     {notice && <p role="status" className="catchment-notice">{notice}</p>}
@@ -76,8 +87,9 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
     </div>
 
     {checking && <HallCheckInPanel
-      name={checking.name || 'Resident'}
-      residentUid={checking.uid}
+      name={checking.name}
+      residentUid={checking.residentUid}
+      reportId={checking.reportId}
       onClose={() => setChecking(null)}
       onSaved={(msg) => { setChecking(null); setNotice(msg); void load(); onSaved?.() }}
     />}
@@ -85,6 +97,17 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
     {!residents && !error ? <p role="status">Loading the hall's residents…</p> : <div className="catchment-table-wrap"><table className="catchment-table">
       <thead><tr><th>Resident / household</th><th>Mobility</th><th>Center</th><th>Checked in</th><th /></tr></thead>
       <tbody>
+        {shownOthers.map((o) => {
+          const c = o.checkins[0]
+          return <tr key={`other-${o.key}`}>
+            <td><strong>{o.name}</strong><br /><small className="catchment-muted">
+              {['Not in the hall\'s copy (maybe from another barangay)', o.contact].filter(Boolean).join(' · ')}</small></td>
+            <td>—</td>
+            <td>{c.center_name}<br /><small className="catchment-muted">{c.headcount} {c.headcount === 1 ? 'person' : 'people'}</small></td>
+            <td>{new Date(c.created_ms).toLocaleString()}<br /><small className="catchment-muted">{UPLOAD_TEXT[c.upload_status] || c.upload_status}</small></td>
+            <td><button type="button" className="secondary-button" onClick={() => { setNotice(null); setChecking({ name: o.name, residentUid: o.resident_uid, reportId: o.report_id }) }}>Check in again</button></td>
+          </tr>
+        })}
         {shown.map((r) => {
           const c = r.checkins[0]
           return <tr key={r.uid}>
@@ -93,10 +116,10 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
             <td>{hallConstraint(r.mobility)}</td>
             <td>{c ? <>{c.center_name}<br /><small className="catchment-muted">{c.headcount} {c.headcount === 1 ? 'person' : 'people'}</small></> : '—'}</td>
             <td>{c ? <>{new Date(c.created_ms).toLocaleString()}<br /><small className="catchment-muted">{UPLOAD_TEXT[c.upload_status] || c.upload_status}</small></> : 'Not yet'}</td>
-            <td><button type="button" className="secondary-button" onClick={() => { setNotice(null); setChecking(r) }}>{c ? 'Check in again' : 'Check in'}</button></td>
+            <td><button type="button" className="secondary-button" onClick={() => { setNotice(null); setChecking({ name: r.name || 'Resident', residentUid: r.uid, reportId: null }) }}>{c ? 'Check in again' : 'Check in'}</button></td>
           </tr>
         })}
-        {!shown.length && <tr><td colSpan={5} className="catchment-muted">{residents?.length ? 'Nobody matches.' : 'No residents in the hall copy. Press Download on the hub screen while online.'}</td></tr>}
+        {!shown.length && !shownOthers.length && <tr><td colSpan={5} className="catchment-muted">{residents?.length ? 'Nobody matches.' : 'No residents in the hall copy. Press Download on the hub screen while online.'}</td></tr>}
       </tbody>
     </table></div>}
   </section>

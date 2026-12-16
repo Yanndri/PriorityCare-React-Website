@@ -5,6 +5,7 @@ import { MapTiles } from './MapTiles'
 import { CORDOVA_CENTER, CORDOVA_MAP_LIMITS, MUNICIPAL_ZOOM, inCordovaBox } from '../lib/barangayCenters'
 import { DisasterEventMarkers } from './DisasterEventMarkers'
 import { HazardPinsLayer } from './HazardPinsLayer'
+import { useHallMode } from '../lib/hallModeContext'
 
 // Where the unit should go, on a map.
 // - From an SOS with a location: the SOS pin is fixed and the map does not move. It frames the
@@ -47,6 +48,7 @@ function KeepInView({ point }: { point: [number, number] | null }) {
 }
 
 export function TicketLocationMap({ latitude, longitude, home, fixed = false, onChange }: Props) {
+  const hall = useHallMode().on // offline: no disasters or hazard reports to show, only the hall's saved streets
   const lat = toNum(latitude)
   const lng = toNum(longitude)
   const point: [number, number] | null = Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null
@@ -79,8 +81,8 @@ export function TicketLocationMap({ latitude, longitude, home, fixed = false, on
           style={{ width: '100%', height: '100%' }}>
           <MapTiles />
           {/* Same layers as the Geo Map: active disasters and open hazard reports, for context. */}
-          <DisasterEventMarkers />
-          <HazardPinsLayer />
+          {!hall && <DisasterEventMarkers />}
+          {!hall && <HazardPinsLayer />}
           {!locked && <ClickToPlace onPlace={place} />}
           {!locked && <KeepInView point={point} />}
           {home && (
@@ -100,7 +102,7 @@ export function TicketLocationMap({ latitude, longitude, home, fixed = false, on
       <p className="facility-picker-legend">
         {point && <span><i className="legend-sos" /> {fixed ? 'SOS location' : 'Go here'}</span>}
         {home && <span><i className="legend-home" /> Registered home{away != null && away > 50 ? ` (${away >= 1000 ? `${(away / 1000).toFixed(1)} km` : `${Math.round(away)} m`} from the ${fixed ? 'SOS' : 'pin'})` : ''}</span>}
-        <span className="dispatch-muted">Large circles: active disasters. Yellow dots: hazard reports (solid red edge = confirmed).</span>
+        {!hall && <span className="dispatch-muted">Large circles: active disasters. Yellow dots: hazard reports (solid red edge = confirmed).</span>}
         {point && <span className="dispatch-muted">{point[0].toFixed(5)}, {point[1].toFixed(5)}</span>}
       </p>
     </div>
