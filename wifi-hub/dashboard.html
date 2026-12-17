@@ -566,8 +566,8 @@ function render(s) {
   $('hubName').textContent = s.hub ? `${s.hub.name}${s.hub.barangay_name ? ' · ' + s.hub.barangay_name : ''} · ${s.hub.hub_id}` : 'Not paired yet';
   $('pairCard').hidden = !!s.hub;
   $('addr').innerHTML = s.addresses.length ? s.addresses.map((a) => `<code>${esc(a)}:${s.port}</code>`).join(' ') : '<span class="meta">No WiFi found. Connect the laptop to the router.</span>';
-  $('addrWarn').textContent = s.addresses.length && s.fixed_ip && !s.addresses.includes(s.fixed_ip)
-    ? `Tip: phones with no address typed in look for ${s.fixed_ip}. Type the address above into each phone, or set this laptop to ${s.fixed_ip}.`
+  $('addrWarn').textContent = s.addresses.length
+    ? 'Phones on this WiFi find this laptop by themselves (Profile > Find hall). If a phone cannot find it, set this WiFi to Private in Windows WiFi settings.'
     : '';
   if (s.db) $('dbInfo').innerHTML = `<code>${esc(s.db.file)}</code> ${s.db.tables.sos_reports} SOS · ${s.db.tables.cancels} cancels · ${(s.db.bytes / 1024).toFixed(0)} KB`;
   $('syncErr').textContent = s.lastError || (!s.hub ? 'Not paired yet, so SOS stay on this laptop until you pair the hub.' : '');

@@ -16,24 +16,24 @@ import { TriagePinsLayer } from '../components/TriagePinsLayer'
 import { Icon } from '../components/Icon'
 import { MapFocus } from '../components/MapFocus'
 import { StartOnBarangay } from '../components/StartOnBarangay'
-import { useBarangayView, CORDOVA_MAP_LIMITS, CORDOVA_BOUNDS } from '../lib/barangayCenters'
+import { useBarangayView, COVERAGE_MAP_LIMITS, COVERAGE_BOUNDS } from '../lib/barangayCenters'
 
 // A little room around Cordova, so a pin's info box near the edge can open without the
 // map fighting the border (it used to pan up, get pushed back, and land somewhere else).
-const MAP_LIMITS = { ...CORDOVA_MAP_LIMITS, maxBounds: L.latLngBounds(CORDOVA_BOUNDS).pad(0.25), maxBoundsViscosity: 1 }
+const MAP_LIMITS = { ...COVERAGE_MAP_LIMITS, maxBounds: L.latLngBounds(COVERAGE_BOUNDS).pad(0.25), maxBoundsViscosity: 1 }
 import { buildTriagePins, TRIAGE_LEVELS, TRIAGE_ORDER } from '../utils/triagePins'
 import type { TriageLevel } from '../utils/triagePins'
 import { HEAT_RAMPS } from '../utils/spatialHeatmap'
 
 // The Map page: the map on the left, and one panel on the right that
 // says what is on the map and lets staff turn each thing on or off.
-// An admin's map opens zoomed on their own barangay; the super admin's on all of Cordova.
+// An admin's map opens zoomed on their own barangay; the super admin's on all barangays.
 
 type GeoMapPageProps = {
   pin?: MapPin | null // opened from a "See on map" button: center here and mark it
   residents?: Resident[]
   centers?: EvacuationCenter[]
-  focusBarangayId?: number | null // the barangay in scope; null = all of Cordova
+  focusBarangayId?: number | null // the barangay in scope; null = all barangays
   isSuperAdmin?: boolean
   assignedBarangayName?: string | null // an admin's own barangay (the map opens on it)
 }

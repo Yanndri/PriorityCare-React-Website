@@ -22,7 +22,7 @@ import { TicketLocationMap } from '../components/TicketLocationMap'
 import { SosResidentCard } from '../components/SosResidentCard'
 import { SidePanel } from '../components/SidePanel'
 import { MemberPicker } from '../components/MemberPicker'
-import { isInCordova, useBarangayBorders } from '../utils/barangayBorders'
+import { isInCoverage, useBarangayBorders } from '../utils/barangayBorders'
 
 type Draft = {
   barangay: string; event: string; resident: string; subject: string; source: TicketSource; sourceRef: string | null
@@ -70,12 +70,12 @@ export function DispatchPage({ residents, onOpenMissing, view = 'board' }: { res
   // Units stay listed: a unit from another barangay can still be sent (mutual aid).
   const scope = useScopeBarangay()
   const showOnMap = useShowOnMap()
-  // An SOS sent from outside Cordova: the system still records it; the admin calls that town's MDRRMO.
+  // An SOS sent from outside the covered barangays: the system still records it; the admin calls that town's MDRRMO.
   const borders = useBarangayBorders()
-  const outsideCordova = (lat: unknown, lng: unknown) => {
+  const outsideCoverage = (lat: unknown, lng: unknown) => {
     if (lat == null || lng == null || lat === '' || lng === '') return false
     const a = Number(lat), b = Number(lng)
-    return Number.isFinite(a) && Number.isFinite(b) && !isInCordova(a, b, borders)
+    return Number.isFinite(a) && Number.isFinite(b) && !isInCoverage(a, b, borders)
   }
   const board = useMemo(() => (rawBoard && scope != null ? {
     ...rawBoard,
@@ -323,7 +323,7 @@ export function DispatchPage({ residents, onOpenMissing, view = 'board' }: { res
       const a = i.sos
       title = a.resident_name
       sub = <>{a.alert_type ?? 'SOS'} · {a.barangay_name ?? barangayName(a.barangay_id)}{a.headcount ? ` · ${a.headcount} ${a.headcount === 1 ? 'person' : 'people'}` : ''}
-        {outsideCordova(a.latitude, a.longitude) ? ' · Outside Cordova' : ''}</>
+        {outsideCoverage(a.latitude, a.longitude) ? ' · Outside coverage area' : ''}</>
       pill = <span className="op-pill pill-sos">{newSos.has(a.alert_id) ? 'New SOS' : 'SOS'}</span>
     } else {
       const t = i.t
@@ -366,13 +366,13 @@ export function DispatchPage({ residents, onOpenMissing, view = 'board' }: { res
     return <>
       <div className="op-detail-head">
         <h3>{a.resident_name} <span className={`prio-badge prio-${sosPriority(a)}`}>SOS{a.alert_level ? ` level ${a.alert_level}` : ''}</span>{notVerifiedTag(a.resident_uid)}
-          {outsideCordova(a.latitude, a.longitude) && <> <span className="prio-badge prio-high">Outside Cordova</span></>}</h3>
+          {outsideCoverage(a.latitude, a.longitude) && <> <span className="prio-badge prio-high">Outside coverage area</span></>}</h3>
         <p className="dispatch-muted">{a.alert_type ?? 'SOS'} · {a.barangay_name ?? barangayName(a.barangay_id)} · sent {elapsed(a.created_at)} ago</p>
       </div>
       <div className="op-detail-body">
         <SosResidentCard residentUid={a.resident_uid} resident={residentById.get(a.resident_uid)} headcount={a.headcount} note={a.note ?? ''}
           visitingFrom={a.home_barangay_id != null && a.home_barangay_id !== a.barangay_id ? (a.home_barangay_name ?? `Barangay ${a.home_barangay_id}`) : null}
-          sentFrom={a.barangay_name ?? barangayName(a.barangay_id)} outsideCordova={outsideCordova(a.latitude, a.longitude)} />
+          sentFrom={a.barangay_name ?? barangayName(a.barangay_id)} outsideCoverage={outsideCoverage(a.latitude, a.longitude)} />
         {smallMap(a.latitude, a.longitude)}
       </div>
       <button type="button" className="op-next" disabled={busy}
@@ -489,7 +489,7 @@ export function DispatchPage({ residents, onOpenMissing, view = 'board' }: { res
         <fieldset className="dispatch-form" disabled={busy}>
           {d.source === 'sos' && d.resident && <div className="wide"><SosResidentCard residentUid={d.resident} resident={residentById.get(d.resident)}
             headcount={d.sosHeadcount} note={d.sosNote} visitingFrom={d.visitingFrom} sentFrom={d.sentFrom} withMembers={d.withMembers}
-            outsideCordova={outsideCordova(d.lat, d.lng)} /></div>}
+            outsideCoverage={outsideCoverage(d.lat, d.lng)} /></div>}
           <label>Barangay<select value={d.barangay} disabled={d.source !== 'manual'} onChange={e => setDraft({ ...d, barangay: e.target.value, resident: '', event: '' })}>
             {b.barangays.map(s => <option key={s.barangay_id} value={s.barangay_id}>{s.barangay_name}</option>)}</select></label>
           <label>Disaster event (optional)<select value={d.event} onChange={e => setDraft({ ...d, event: e.target.value })}>

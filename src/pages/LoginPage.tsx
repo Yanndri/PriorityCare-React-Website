@@ -75,7 +75,7 @@ export function LoginPage() {
         <section className="login-hero">
           <div className="meta">Staff portal</div>
           <h1>Priority care for every resident</h1>
-          <p className="login-hero-sub">Disaster response for Cordova, Cebu</p>
+          <p className="login-hero-sub">Disaster response for every barangay</p>
           <ul className="login-facts" aria-label="What the portal covers">
             <li><Icon name="users" />Resident records</li>
             <li><Icon name="building" />Evacuation centers</li>

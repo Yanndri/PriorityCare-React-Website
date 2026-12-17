@@ -85,7 +85,13 @@ function App({ profile }: AppProps) {
   const hall = useHallMode()
   const hallSummary = useHallSummary(hall.on)
   const isSuperAdmin = profile.role === 'super_admin'
-  const menuItems = isSuperAdmin ? superAdminMenuItems : adminMenuItems
+  // Municipal admin: a super admin for one town. Only the province super admin manages accounts.
+  const townId = isSuperAdmin ? profile.municipalityId ?? null : null
+  const allLabel = townId != null ? `All of ${profile.municipalityName}` : 'All barangays'
+  const roleName = !isSuperAdmin ? 'Admin' : townId != null ? 'Municipal Admin' : 'Super Admin'
+  const menuItems = isSuperAdmin
+    ? superAdminMenuItems.filter((item) => townId == null || item.key !== 'adminAccounts')
+    : adminMenuItems
 
   const [activeMenu, setActiveMenu] = useState<MenuKey>('home')
   // Set by a "See on map" button; cleared when another menu item is chosen.
@@ -135,14 +141,13 @@ function App({ profile }: AppProps) {
 
   const [registeringResident, setRegisteringResident] = useState(false)
 
-  // Super Admin scope selector: every barangay.
+  // Super Admin scope selector: every barangay (a municipal admin: only its own town's).
   useEffect(() => {
     if (!isSuperAdmin || !hasSupabaseConfig) return
     let cancelled = false
 
-    supabase
-      .from('barangays')
-      .select('barangay_id, barangay_name')
+    const query = supabase.from('barangays').select('barangay_id, barangay_name')
+    void (townId != null ? query.eq('municipality_id', townId) : query)
       .order('barangay_name')
       .then(({ data, error }) => {
         if (cancelled) return
@@ -153,7 +158,7 @@ function App({ profile }: AppProps) {
     return () => {
       cancelled = true
     }
-  }, [isSuperAdmin])
+  }, [isSuperAdmin, townId])
 
   // Load the dashboard data for the current scope.
   useEffect(() => {
@@ -187,7 +192,7 @@ function App({ profile }: AppProps) {
           )
         }
 
-        let barangayName = 'All barangays'
+        let barangayName = allLabel
 
         if (!allBarangays) {
           const { data: barangay, error: barangayError } =
@@ -466,7 +471,7 @@ function App({ profile }: AppProps) {
         label: 'Total Registered',
         value: liveResidents.length,
         note: isSuperAdmin
-          ? assignedBarangayId === ALL_BARANGAYS ? 'All barangays' : 'Selected barangay'
+          ? assignedBarangayId === ALL_BARANGAYS ? allLabel : 'Selected barangay'
           : 'Assigned barangay',
         tone: 'black',
       },
@@ -483,7 +488,7 @@ function App({ profile }: AppProps) {
         tone: 'green',
       },
     ]
-  }, [liveResidents, isSuperAdmin, assignedBarangayId])
+  }, [liveResidents, isSuperAdmin, assignedBarangayId, allLabel])
 
   const constraintStats = useMemo(() => {
     return getConstraintStats(liveResidents)
@@ -502,9 +507,9 @@ function App({ profile }: AppProps) {
   const operation = useOperationStatus(scopeBarangayId)
 
   const scopeLabel = isSuperAdmin
-    ? assignedBarangayId === ALL_BARANGAYS ? 'All barangays' : assignedBarangayName
+    ? assignedBarangayId === ALL_BARANGAYS ? allLabel : assignedBarangayName
     : assignedBarangayName
-  const generatedBy = `${profile.fullName || profile.email} (${isSuperAdmin ? 'Super Admin' : 'Admin'})`
+  const generatedBy = `${profile.fullName || profile.email} (${roleName})`
 
   // Super Admin management tabs do not depend on the barangay data.
   const isManagementTab =
@@ -529,7 +534,7 @@ function App({ profile }: AppProps) {
     <div className="app">
       <AppHeader
         name={profile.fullName || profile.email}
-        roleLabel={isSuperAdmin ? 'Super Admin' : 'Admin'}
+        roleLabel={roleName}
         onSignOut={() => void handleSignOut()}
         scope={isSuperAdmin ? (
           <label className="scope-select header-scope">
@@ -539,7 +544,7 @@ function App({ profile }: AppProps) {
               disabled={isLoadingDatabase}
               onChange={(event) => changeScope(event.target.value)}
             >
-              <option value={ALL_BARANGAYS}>All barangays</option>
+              <option value={ALL_BARANGAYS}>{allLabel}</option>
               {barangayOptions.map((barangay) => (
                 <option key={barangay.barangay_id} value={String(barangay.barangay_id)}>
                   {barangay.barangay_name}
@@ -557,7 +562,7 @@ function App({ profile }: AppProps) {
       <div className="app-layout">
         <Sidebar
           items={menuItems}
-          subtitle={isSuperAdmin ? 'Super Admin' : 'Admin Dashboard'}
+          subtitle={isSuperAdmin ? roleName : 'Admin Dashboard'}
           activeMenu={activeMenu}
           onMenuChange={(menu) => { setMapPin(null); setActiveMenu(menu) }}
           onlyItems={hall.on ? HALL_MODE_PAGES : null}

@@ -13,6 +13,9 @@ export type StaffProfile = {
   uid: string
   role: StaffRole
   assignedBarangayId: number | null
+  // Municipal admin: a super_admin limited to one town (null = sees every town).
+  municipalityId?: number | null
+  municipalityName?: string
   fullName: string
   email: string
 }
@@ -39,6 +42,7 @@ type ProfileRow = {
   role: string
   account_status: string
   assigned_barangay_id: number | null
+  assigned_municipality_id: number | null
   f_name: string | null
   l_name: string | null
   email: string | null
@@ -63,7 +67,7 @@ export async function fetchStaffProfile(): Promise<StaffProfile | null> {
 
   const { data: profile, error } = await supabase
     .from('users')
-    .select('uid, role, account_status, assigned_barangay_id, f_name, l_name, email')
+    .select('uid, role, account_status, assigned_barangay_id, assigned_municipality_id, f_name, l_name, email')
     .eq('uid', data.user.id)
     .maybeSingle<ProfileRow>()
 
@@ -94,10 +98,19 @@ export async function fetchStaffProfile(): Promise<StaffProfile | null> {
     )
   }
 
+  let municipalityName = ''
+  if (profile.role === 'super_admin' && profile.assigned_municipality_id != null) {
+    const { data: town } = await supabase.from('municipalities')
+      .select('municipality_name').eq('municipality_id', profile.assigned_municipality_id).maybeSingle()
+    municipalityName = String(town?.municipality_name ?? 'your town')
+  }
+
   const staff: StaffProfile = {
     uid: profile.uid,
     role: profile.role,
     assignedBarangayId: profile.assigned_barangay_id,
+    municipalityId: profile.role === 'super_admin' ? profile.assigned_municipality_id ?? null : null,
+    municipalityName,
     fullName: [profile.f_name, profile.l_name]
       .filter((part) => part && part.trim())
       .join(' '),

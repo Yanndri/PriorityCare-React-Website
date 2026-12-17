@@ -3,7 +3,7 @@ import { Circle, CircleMarker, MapContainer, Tooltip, useMap } from 'react-leafl
 import { MapTiles } from '../components/MapTiles'
 import type { LatLngBoundsExpression } from 'leaflet'
 import type { EvacuationCenter, Resident } from '../types/dashboard'
-import { CORDOVA_MAP_LIMITS } from '../lib/barangayCenters'
+import { COVERAGE_MAP_LIMITS } from '../lib/barangayCenters'
 import { useScopeBarangay } from '../lib/scope'
 import { getEventRegister, type EventRegister } from '../api/disasterEventsApi'
 import { getResponseTimes, type TicketTimes } from '../api/dataMiningApi'
@@ -29,7 +29,7 @@ const tabs = [
 type TabKey = (typeof tabs)[number]['key']
 
 const ZONE_COLORS = ['#dc2626', '#ea580c', '#ca8a04', '#2563eb', '#7c3aed', '#0d9488', '#db2777', '#4b5563']
-const DEFAULT_VIEW: [number, number] = [10.2526, 123.9496] // Cordova
+const DEFAULT_VIEW: [number, number] = [10.2526, 123.9496] // default view
 
 export function DataMiningPage({ residents, centers }: { residents: Resident[]; centers: EvacuationCenter[] }) {
   const [active, setActive] = useState<TabKey>('zones')
@@ -109,7 +109,7 @@ function PriorityZonesPanel({ residents, centers, active }: { residents: Residen
       {!households.length && <p className="mining-description">No ASSISTED or CRITICAL household has a home pin in this scope yet.</p>}
 
       <div className="analytics-map">
-        <MapContainer {...CORDOVA_MAP_LIMITS} center={DEFAULT_VIEW} zoom={14} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
+        <MapContainer {...COVERAGE_MAP_LIMITS} center={DEFAULT_VIEW} zoom={14} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
           <MapTiles />
           <FitToData bounds={bounds} active={active} />
           {zones.map((z, i) => (

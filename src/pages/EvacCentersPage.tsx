@@ -19,7 +19,7 @@ type EvacCentersPageProps = {
   onReload: () => Promise<void>
   // Set for super admins only: they choose the barangay a new facility belongs to.
   barangayOptions?: { barangay_id: number; barangay_name: string }[]
-  // Barangay in scope, so the location map opens there; null = all of Cordova.
+  // Barangay in scope, so the location map opens there; null = all barangays.
   scopeBarangayId?: number | null
 }
 
@@ -272,7 +272,7 @@ function WalkInPanel({ center, centers, fallbackBarangays, onClose, onDone }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
-    // Walk-ins can come from any barangay of Cordova.
+    // Walk-ins can come from any covered barangay.
     let cancelled = false
     supabase.from('barangays').select('barangay_id, barangay_name').order('barangay_name')
       .then(({ data }) => { if (!cancelled && data?.length) setBarangays(data as { barangay_id: number; barangay_name: string }[]) })
@@ -287,7 +287,7 @@ function WalkInPanel({ center, centers, fallbackBarangays, onClose, onDone }: {
     event.preventDefault()
     if (center.id == null) return
     if (!names.length) { setError('Type the name of at least one person.'); return }
-    if (!from) { setError('Choose where they are from, or "Outside Cordova / not sure".'); return }
+    if (!from) { setError('Choose where they are from, or "Outside our barangays / not sure".'); return }
     setBusy(true); setError('')
     const failed: string[] = []
     let firstError = ''
@@ -324,7 +324,7 @@ function WalkInPanel({ center, centers, fallbackBarangays, onClose, onDone }: {
       <fieldset disabled={busy} className="ec-fieldset">
         <legend>Where are they from?</legend>
         <div className="ec-chips">
-          {[...barangays.map((b) => ({ id: String(b.barangay_id), name: b.barangay_name })), { id: OUTSIDE, name: 'Outside Cordova / not sure' }].map((b) =>
+          {[...barangays.map((b) => ({ id: String(b.barangay_id), name: b.barangay_name })), { id: OUTSIDE, name: 'Outside our barangays / not sure' }].map((b) =>
             <button key={b.id} type="button" className={`ec-chip${from === b.id ? ' is-on' : ''}`} aria-pressed={from === b.id} onClick={() => setFrom(b.id)}>{b.name}</button>)}
         </div>
         <label>Sitio or landmark (optional)<input maxLength={100} value={sitio} onChange={(e) => setSitio(e.target.value)} /></label>

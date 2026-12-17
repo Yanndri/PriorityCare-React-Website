@@ -409,7 +409,7 @@ export async function fetchDashboardDataFromSupabase(
   const { data: facilityCatalog, error: facilityCatalogError } = await supabase.rpc('get_evacuation_facility_catalog')
   if (facilityCatalogError && facilityCatalogError.code !== 'PGRST202') throw facilityCatalogError
   const catalog = (facilityCatalog ?? []) as { center_id: number; capacity: number | null; occupied: number; households?: number; status?: string; closed_at?: string | null; closure_reason?: string | null; barangay_id?: number | null; barangay_name?: string | null; editable?: boolean }[]
-  // The catalog lists this admin's own centers plus every open center in Cordova (read only).
+  // The catalog lists this admin's own centers plus every open center in other barangays (read only).
   if (facilityCatalog) {
     const visible = new Set(catalog.map((entry) => String(entry.center_id)))
     evacuationCenters = evacuationCenters.filter((center) => visible.has(String(center.id)))
