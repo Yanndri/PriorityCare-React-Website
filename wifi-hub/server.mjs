@@ -1105,6 +1105,20 @@ function readBleSos(aHex, bHex) {
   };
 }
 
+// [BLE-CANCEL] A resident's cancel that hopped over Bluetooth (app src/lib/bleRelay.js).
+// Bytes: kind 6 * 16 + hops (1), id (6), scrambled part 6 (7): "PC", reason 1-3, time in seconds (4).
+const BLE_CANCEL_REASONS = ['self_evacuated', 'threat_receded', 'accidental'];
+function readBleCancel(aHex) {
+  const a = /^[0-9a-f]{28}$/i.test(String(aHex || '')) ? Buffer.from(aHex, 'hex') : null;
+  if (!a || a[0] >> 4 !== 6) throw new Error('Not a Bluetooth cancel.');
+  const id = a.subarray(1, 7);
+  const p = bleUnscramble(id, 6, a.subarray(7));
+  if (p[0] !== 0x50 || p[1] !== 0x43) throw new Error('This Bluetooth cancel could not be unscrambled.');
+  const reason = BLE_CANCEL_REASONS[p[2] - 1];
+  if (!reason) throw new Error('Unknown cancel reason.');
+  return { id: id.toString('hex'), reason, at_ms: p.readUInt32BE(3) * 1000 };
+}
+
 // ---------- Pairing (staff sign in once while online) ----------
 async function pairHub({ email, password, barangay_id, name }) {
   if (!(await checkOnline())) throw new Error('The laptop needs internet to pair the hub.');
@@ -1162,6 +1176,8 @@ const server = http.createServer(async (req, res) => {
       const id = `ble-${sos.id}`;
       const existing = reports.find((r) => r.id === id);
       if (existing) return send(res, 200, { ok: true, id, status: existing.status, duplicate: true });
+      // [BLE-CANCEL] The resident already cancelled it over Bluetooth: never show or upload it.
+      if (reports.some((r) => r.kind === 'cancel' && r.sos_id === id)) return send(res, 200, { ok: true, id, status: 'canceled' });
       const person = db.prepare('SELECT * FROM residents WHERE lower(uid) = lower(?)').get(sos.uid);
       if (!person) return send(res, 404, { ok: false, error: 'This SOS is from someone who is not in this barangay\'s resident list.' });
       const relayer = /^[0-9a-f-]{36}$/i.test(String(b.relay_uid || '')) ? String(b.relay_uid) : null;
@@ -1178,6 +1194,33 @@ const server = http.createServer(async (req, res) => {
       console.log(`[SOS] ${rep.type} from ${rep.name || rep.contact} over Bluetooth (${sos.hops} phone${sos.hops === 1 ? '' : 's'})`);
       setTimeout(syncNow, 100);
       return send(res, 200, { ok: true, id: rep.id, status: rep.status });
+    }
+
+    // [BLE-CANCEL] A Bluetooth cancel brought to the hall by any phone. If the SOS is still waiting
+    // here, it is never uploaded; if it was uploaded, the cancel is uploaded too; if it has not
+    // arrived yet, the record above blocks it when it does.
+    if (req.method === 'POST' && url.pathname === '/api/ble-cancel') {
+      const b = await readBody(req);
+      let c;
+      try { c = readBleCancel(b.a); } catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+      const sosId = `ble-${c.id}`;
+      const cid = `blecancel-${c.id}`;
+      const existing = reports.find((r) => r.id === cid);
+      if (existing) return send(res, 200, { ok: true, id: cid, status: existing.status, duplicate: true });
+      const sos = reports.find((r) => r.id === sosId && r.kind !== 'cancel');
+      const rep = { kind: 'cancel', id: cid, uid: sos?.uid || null, contact: sos?.contact || null, name: sos?.name || null,
+        barangay: sos?.barangay || hub?.barangay_name || '', reason_code: c.reason, sos_id: sosId, phone_ms: c.at_ms,
+        received_ms: Date.now(), status: 'queued', from_ip: req.socket.remoteAddress, via: 'bluetooth' };
+      if (sos && sos.status === 'queued') {
+        sos.status = 'canceled'; sos.result = 'canceled_here'; sos.reason = CANCEL_REASONS[c.reason]; sos.synced_ms = Date.now();
+      }
+      // Only an SOS already on the website needs the cancel uploaded.
+      if (!sos || sos.status !== 'synced') Object.assign(rep, { status: 'synced', result: 'canceled_here', synced_ms: Date.now() });
+      reports.unshift(rep);
+      saveReports();
+      console.log(`[CANCEL] ${rep.name || 'Bluetooth SOS'} ${sosId} over Bluetooth: ${CANCEL_REASONS[c.reason]}`);
+      if (rep.status === 'queued') setTimeout(syncNow, 100);
+      return send(res, 200, { ok: true, id: cid, status: rep.status });
     }
 
     // A phone with no internet cancels its SOS through the hall WiFi.
