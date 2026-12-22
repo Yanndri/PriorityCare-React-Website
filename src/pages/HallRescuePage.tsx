@@ -15,7 +15,8 @@ type Who = {
   name?: string; contact?: string; sitio?: string | null; address?: string | null; landmark?: string | null
   mobility?: string | null; is_pregnant?: boolean; needs?: string | null
   household?: { name: string | null; members: Array<{ name: string; relationship: string | null; mobility: string | null; needs: string | null }> } | null
-  center?: { name: string; km?: number } | null
+  // [CENTER-FULL] Picked by the hall hub: the nearest open center with room for this group.
+  center?: { name: string; km?: number | null; room?: string; full?: boolean; skipped?: string | null; arrived?: boolean } | null
 }
 type Team = { unit_id: number | null; team: string | null; status: string; rescuer: string | null; center?: string | null; gave_back?: { team: string; reason: string } | null }
 type Report = {
@@ -154,7 +155,11 @@ export function HallRescuePage({ onSaved }: { onSaved?: () => void }) {
               {w.household.members.map((m, i) => <li key={i}>{m.name}{m.relationship ? ` (${m.relationship})` : ''} · {hallConstraint(m.mobility)}{m.needs ? ` · ${m.needs}` : ''}</li>)}
             </ul>
           </>}
-          {w.center && <p className="dispatch-muted">Nearest open center: <strong>{w.center.name}</strong>{w.center.km != null ? ` (${w.center.km.toFixed(1)} km)` : ''}</p>}
+          {w.center && <p className="dispatch-muted">
+            {w.center.arrived ? 'Checked in at' : w.center.full ? 'Every open center is full. Nearest:' : 'Nearest center with space:'} <strong>{w.center.name}</strong>
+            {!w.center.arrived && w.center.km != null && ` (${w.center.km.toFixed(1)} km)`}{!w.center.full && w.center.room && ` · ${w.center.room}`}
+            {w.center.skipped && <><br />{w.center.skipped}</>}
+          </p>}
         </>}
         {r.lat != null && r.lng != null && (
           <p className="dispatch-muted">

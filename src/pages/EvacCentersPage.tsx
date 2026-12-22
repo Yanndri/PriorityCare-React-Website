@@ -171,10 +171,10 @@ export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBaran
         {hasMap && <CenterMiniMap lat={c.gpsLat as number} lng={c.gpsLong as number} />}
       </div>
 
-      {!canEdit && <p className="dispatch-muted">View only: managed by {c.barangayName ? `Barangay ${c.barangayName}` : 'the municipal admin'}.</p>}
+      {!canEdit && !hall.on && <p className="dispatch-muted">View only: managed by {c.barangayName ? `Barangay ${c.barangayName}` : 'the municipal admin'}.</p>}
       {g !== 'closed' && (g === 'full'
         ? <p className="op-next-note">This center is full. Check people in at another center.</p>
-        : <button type="button" className="op-next" onClick={() => setPanel('walkin')}>+ Check in people (walk-in)</button>)}
+        : !hall.on && <button type="button" className="op-next" onClick={() => setPanel('walkin')}>+ Check in people (walk-in)</button>)}
       {canEdit && <div className="op-small">
         <button type="button" className="secondary-button" onClick={() => setPanel('edit')}>Edit details</button>
         {g !== 'closed' && c.occupied > 0 && <button type="button" className="secondary-button" disabled={busy} onClick={() => void wentHome(c)}>Everyone went home</button>}
@@ -187,8 +187,9 @@ export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBaran
           {people.length > 0 && <input type="search" placeholder="Search by name or barangay…" aria-label="Search people in this center" value={peopleQuery} onChange={(e) => setPeopleQuery(e.target.value)} />}
         </div>
         {c.occupied > headcount(people) && <p className="dispatch-muted">
-          {people.length ? `${c.occupied - headcount(people)} more` : `${c.occupied} ${c.occupied === 1 ? 'person' : 'people'}`} from other barangays.
-          Only their own barangay sees their names.</p>}
+          {people.length ? `${c.occupied - headcount(people)} more` : `${c.occupied} ${c.occupied === 1 ? 'person' : 'people'}`}{' '}
+          {hall.on ? 'counted by the website before the internet went. Their names show when it is back.'
+            : 'from other barangays. Only their own barangay sees their names.'}</p>}
         {people.length === 0 ? (c.occupied > 0 ? null : <p className="dispatch-muted op-empty">No one is checked in here yet.</p>)
           : listed.length === 0 ? <p className="dispatch-muted op-empty">No one here matches "{peopleQuery.trim()}".</p>
           : <div className="ec-table-wrap"><table className="ec-table">

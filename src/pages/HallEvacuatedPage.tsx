@@ -11,10 +11,11 @@ type Checkin = { center_name: string; headcount: number; created_ms: number; upl
 type HubResident = {
   uid: string; name: string | null; contact: string | null; sitio: string | null; address: string | null
   mobility: string | null; household: { name: string | null } | null; checkins: Checkin[]
+  center: { name: string } | null // [CENTER-FULL] the nearest open center with space for this household
 }
 // Checked in at the hall but not in this barangay's copy (a visitor, or someone from another barangay).
 type HubOther = { key: string; report_id: string | null; resident_uid: string | null; name: string; contact: string | null; checkins: Checkin[] }
-type Checking = { name: string; residentUid: string | null; reportId: string | null }
+type Checking = { name: string; residentUid: string | null; reportId: string | null; center?: string }
 
 const UPLOAD_TEXT: Record<string, string> = { pending: 'waiting to upload', uploaded: 'uploaded', failed: 'upload failed' }
 type Filter = 'all' | 'in' | 'not'
@@ -90,6 +91,7 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
       name={checking.name}
       residentUid={checking.residentUid}
       reportId={checking.reportId}
+      suggestedCenter={checking.center}
       onClose={() => setChecking(null)}
       onSaved={(msg) => { setChecking(null); setNotice(msg); void load(); onSaved?.() }}
     />}
@@ -116,7 +118,7 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
             <td>{hallConstraint(r.mobility)}</td>
             <td>{c ? <>{c.center_name}<br /><small className="catchment-muted">{c.headcount} {c.headcount === 1 ? 'person' : 'people'}</small></> : '—'}</td>
             <td>{c ? <>{new Date(c.created_ms).toLocaleString()}<br /><small className="catchment-muted">{UPLOAD_TEXT[c.upload_status] || c.upload_status}</small></> : 'Not yet'}</td>
-            <td><button type="button" className="secondary-button" onClick={() => { setNotice(null); setChecking({ name: r.name || 'Resident', residentUid: r.uid, reportId: null }) }}>{c ? 'Check in again' : 'Check in'}</button></td>
+            <td><button type="button" className="secondary-button" onClick={() => { setNotice(null); setChecking({ name: r.name || 'Resident', residentUid: r.uid, reportId: null, center: r.center?.name }) }}>{c ? 'Check in again' : 'Check in'}</button></td>
           </tr>
         })}
         {!shown.length && !shownOthers.length && <tr><td colSpan={5} className="catchment-muted">{residents?.length ? 'Nobody matches.' : 'No residents in the hall copy. Press Download on the hub screen while online.'}</td></tr>}

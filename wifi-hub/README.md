@@ -23,7 +23,8 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
 |---|---|---|
 | Phone sends SOS or cancel to the hall laptop | Yes (over the hall WiFi) | No signal and no load needed |
 | Offline database `data/barangay.db` | Yes | Each barangay has its own copy of its people and places |
-| Who sent the SOS: name, address, household, needs, nearest center | Yes (staff PIN) | Staff know who and how many before anyone goes out |
+| Who sent the SOS: name, address, household, needs, nearest center with space | Yes (staff PIN) | Staff know who and how many before anyone goes out |
+| Full, go next: free spaces per center, full ones are skipped | Yes | Nobody is sent to a center that has no room for them |
 | 🚑 Help is on the way / ✅ Rescued | Yes | The hall can respond and keep a history |
 | Check-in at an evacuation center (from an SOS or a walk-in) | Yes | Headcounts per center even during the outage |
 | Rescue teams claim an SOS, then I'm with them / Rescued / Brought to center | Yes (rescuer phones on the hall WiFi) | One team per SOS, the hall and the resident see who is coming |
@@ -49,6 +50,8 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    - `20261209_03_hub_admin_check.sql`: `hub_admin_check`, for **Forgot PIN?** (read only)
    - `20261213_01_relay_ble_sos.sql`: `relay_ble_sos` and the `ble_relay_reports` table, for SOS that hopped
      phone to phone over Bluetooth and were brought online by a phone with internet
+   - `20261218_03_ble_rescuer.sql`: rescuers accept a Bluetooth SOS offline, and a cancel sent over Bluetooth
+   - `20261222_01_hub_snapshot_occupancy.sql`: the copy also says how many people are in each center
 2. **Router.** The SIM is already inside (behind a sealed cover; leave it closed). Power the router on.
    Load the SIM or use a promo in the Globe At Home app when you want the router itself to have
    internet. Use the WiFi name and key printed on the router's label. Do not write the key in this repo.
@@ -77,29 +80,18 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    - **Forgot PIN with no internet:** close the hub, open `wifi-hub/data/hub.json` in Notepad, delete
      `"pin_hash": "…"` and `"pin_salt": "…"` (keep everything else, it keeps the hub paired), save, and
      start the hub again. The Residents card asks for a new PIN.
-8. **Fixed address (once).** The app looks for the hub at `http://192.168.254.100:8787` by default, so
-   residents type nothing. Make the router always give the laptop that address:
-   1. On the laptop, open `http://192.168.254.254` and sign in to the router (password on its label).
-   2. Find the DHCP or LAN settings and the list of connected devices.
-   3. Add a reservation (it may be called "static IP" or "address binding") for this laptop with the
-      address `192.168.254.100`, and save.
-   4. Turn the laptop's WiFi off and on. The hub screen should show `192.168.254.100:8787` and no red
-      warning under it.
-   If the router has no reservation setting, give the laptop the address in Windows instead:
-   Settings → Network & internet → WiFi → the router's WiFi → Properties → IP assignment → Edit →
-   Manual → IPv4 on → IP address `192.168.254.100`, Subnet mask `255.255.255.0`, Gateway
-   `192.168.254.254`, Preferred DNS `192.168.254.254` → Save. This only changes this one WiFi.
-   If neither works, set `HUB_FIXED_IP=...` in `wifi-hub/.env` to the laptop's address and type
-   that address into each phone instead.
-9. **Phones.** Connect each phone to the router's WiFi. In the app, open **Profile**, scroll to
-   **Barangay WiFi hub** and press **Save & test**. It should say "Connected". Only type an address if
-   the hall uses a different one.
+8. **Phones.** There is no address to set, on any router. Connect each phone to the router's WiFi. In the
+   app, open **Profile**, scroll to **Barangay WiFi hub** and tap **Find hall**. It should say
+   "Connected". An SOS also looks for the hall by itself, so residents never need this button.
+   If a phone can't find the laptop: check that both are on the same WiFi and that the WiFi is set to
+   **Private** in Windows. As a last resort, type the address shown at the top of the hub screen into
+   that box.
 
 ## Rescuer phones (rescuers offline)
 
 Rescuers use the hall hub too. A rescuer phone must be **allowed by the hall** first:
 1. On the rescuer's phone (signed in as a rescuer, on the hall WiFi): **Profile → Barangay hall WiFi hub**,
-   type the hub address, **Save & test**, then **Connect to hall**. It says "Waiting for the hall…".
+   tap **Find hall**, then **Connect to hall**. It says "Waiting for the hall…".
 2. On the laptop (unlocked with the staff PIN): the **Rescuer phones** card shows the name and team.
    Press **Allow**. The phone says "Connected to the hall" within 5 seconds. It stays allowed for 12 hours;
    **Remove** stops it at once.
@@ -121,7 +113,7 @@ Each card has the team buttons, in the same style as the rescue card on the home
    GPS to the hall every 30 seconds. The hall card shows "last seen 10:05 PM, 300 m from the SOS".
 
 On the laptop (staff PIN), every SOS card has a team line ("No rescue team yet" or
-"🚑 Bangbang Rescue Team is on the way · since …") and a **Send this team / Change team** picker, so the
+"🚑 San Roque Rescue Team is on the way · since …") and a **Send this team / Change team** picker, so the
 hall can assign or swap a team itself. Every team step is in the card's history with "waiting to upload"
 or "on the website".
 
@@ -139,6 +131,25 @@ lists each step "through the barangay hall WiFi". If the website already has a t
 someone changed the hub's ticket on the website, **the website wins**: the field update is only added to
 the ticket's History as a note.
 
+## Full, go next (evacuation centers)
+
+Works by itself, with or without internet. Code: Ctrl+F `[CENTER-FULL]` in `server.mjs`.
+
+- **The suggestion.** On each SOS, the hall laptop picks the nearest open center that has room for the whole
+  group: "Nearest evacuation center with space: CTU Main Campus Gymnasium · 300 of 300 spaces free" and
+  "San Roque Barangay Hall is nearer but full." The rescuer phones and the website's Hall mode show the
+  same pick, because the laptop works it out once for all of them.
+- **How it counts.** Free spaces = capacity − people inside − places held for people on the way. People
+  inside = what the website counted at the last copy, plus everyone this hall checked in after that. A
+  person checked in twice counts once, at the last center.
+- **A full center is never refused.** Staff and rescuers are asked first ("… is full. Check in 3 people
+  there anyway?"), because the people may already be at the door.
+- **When everyone went home** (the website's button, or `demo_reset`), the next copy empties the hall's
+  count too.
+
+With no internet, a hall only knows its own check-ins and the last copy. Two halls with no internet can't
+see each other's check-ins until they are back online.
+
 ## Bluetooth SOS relay (Android, app open)
 
 For a resident who is out of range of the hall WiFi and has no internet.
@@ -152,7 +163,11 @@ For a resident who is out of range of the hall WiFi and has no internet.
    internet instead delivers it to the database (`relay_ble_sos`).
 4. Each SOS has its own id (`ble-…`), so it counts once however many phones bring it.
 5. The resident's screen shows "Heard by 2 nearby phones", then "Passed on over Bluetooth and reached
-   the barangay hall".
+   the barangay hall". Their screen stays on by itself until they are rescued or cancel, because Bluetooth
+   stops when the screen turns off.
+6. A rescuer's phone rings its siren for it, and **📡 Nearby** shows how far and which way ("120 m
+   north-east of you") and lets the rescuer accept it. All of that is in `docs/BLUETOOTH_RESCUER.md` in
+   the app's repo.
 
 What goes over the air is scrambled (AES): only the location, the type of help, the headcount and
 the account id. The hall finds the name in its offline resident list, so the person must be a
@@ -169,13 +184,22 @@ data off; phone C on the hall WiFi. Keep A and C far apart (another room) so onl
 SOS on A. B's Profile shows "carrying 1 SOS"; walk B next to C, or turn B's WiFi on at the hall. The
 SOS appears on the hall page, and A shows "Heard by …", then "reached the barangay hall".
 
+## Start clean between rehearsals
+
+1. Supabase SQL Editor: `select public.demo_reset();` (closes what the last 12 hours opened, with
+   realistic notes).
+2. Hub screen, with internet: **Download now**, then **Clear sent and rejected from this list**.
+
+The SOS list is empty and every center counts from zero again. There is no file to delete: deleting
+`data/barangay.db` would also throw away anything that has not been uploaded yet.
+
 ## Classroom demo (about 8 minutes)
 
-Use a Bangbang resident on the phone (demo logins: Obsidian, PriorityCare → Demo logins), because
-the hub is paired with Bangbang.
+Use a San Roque resident on the phone (demo logins: Obsidian, PriorityCare → Demo logins), because
+the hub is paired with San Roque.
 
-1. **Before class, with internet:** start the hub, check the copy card shows the residents (11 for
-   Bangbang), unlock with the PIN. Hub screen on the projector. Pill: **Internet: online**.
+1. **Before class, with internet:** start the hub, check the copy card shows the San Roque residents,
+   unlock with the PIN. Hub screen on the projector. Pill: **Internet: online**.
 2. **Cut the internet:** turn off mobile data in the router's admin page (`http://192.168.254.254`,
    the user and password on the router's sticker), or, if the router has no load anyway, just keep the
    laptop on the router's WiFi. Never open the SIM cover: it has a warranty seal. The pill turns red:
@@ -185,17 +209,18 @@ the hub is paired with Bangbang.
    The app says **"SOS sent to the barangay hall ✅"**.
 4. **Laptop:** the SOS flashes in red, **Waiting for internet**, and shows from the offline database:
    the resident's address and landmark, the household and their needs (bedridden, infant, pregnant...),
-   the emergency contact, and the nearest evacuation center with its distance.
+   the emergency contact, and the nearest evacuation center with space.
 5. **Respond:** press **🚑 Help is on the way**, then **✅ Rescued**. Check the household in at the
    suggested center. Show a walk-in: Residents → search a name → **Check in**. Each line says
-   **waiting to upload**.
+   **waiting to upload**. To show "full, go next": type as many people as the hall's own center has
+   free spaces. Every next family then starts at the next center, and the full one is last, **(FULL)**.
 6. **Privacy:** press **Lock**. Names, addresses and buttons hide; only "Hall: ✅ Rescued" stays.
 7. **Internet back:** turn mobile data on (or join a WiFi with internet). Within about 10 seconds the
    SOS turns green, **Sent to responders**, and every line says **on the website**. On the website:
    the SOS (note "Via WiFi hub … / Hall: Rescued at …"), already **closed** because the hall's last
    answer was ✅ Rescued (unless a team ticket was open for it), the evacuation records at that
-   center, and an "Arrived" line on **Operation → Who has evacuated**. The SOS goes to the barangay
-   where the phone's GPS is, so a test from home may land in another barangay.
+   center, and an "Arrived" line on **Operation → Who has evacuated**. The SOS goes to the hub's own
+   barangay, wherever the phone's GPS is.
    **Sync now** uploads at once.
 
 Tip: one active SOS per resident. If you cancel and send again while offline, the hub uploads them in
@@ -235,7 +260,7 @@ the order they happened, so the cancel closes the old SOS and the new one stays 
 | `data/tiles/` | The saved street map (OpenStreetMap pictures). Ignored by git. |
 | `vendor/leaflet/` | The map library (Leaflet 1.9.4, BSD-2-Clause licence in the folder). |
 | `data/hub.json` | The pairing (hub id and secret) and the staff PIN hash. Ignored by git. Delete it to pair again. |
-| `../supabase/migrations/2026120*_*.sql` | The Supabase side (see One-time setup). |
+| `../supabase/migrations/202612*_*.sql` | The Supabase side (see One-time setup). |
 | App: `src/lib/localHub.js`, `src/components/HubSetting.jsx` | The app's fallback to the hub, the team steps saved on the phone, and the hub address setting. |
 | App: `src/app/(rescuer)/hall.jsx` | The rescuer's Hall SOS list with the team buttons. |
 

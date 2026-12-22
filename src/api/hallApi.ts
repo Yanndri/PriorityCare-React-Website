@@ -23,9 +23,11 @@ type HubCheckin = {
   center_id: number | null; center_name: string | null; resident_uid: string | null; resident_name: string | null
   household_id: string | null; headcount: number | null; created_ms: number
 }
+// occupied: what the website counted in the last copy, plus the hall's own check-ins since then [CENTER-FULL].
+// checkins: only the people this hall checked in, so there can be more people inside than names here.
 type HubCenter = {
   center_id: number; name: string | null; type: string | null; lat: number | null; lng: number | null
-  capacity: number | null; status: string | null; barangay_id: number | null; occupied: number; checkins: HubCheckin[]
+  capacity: number | null; status: string | null; barangay_id: number | null; barangay_name?: string | null; occupied: number; checkins: HubCheckin[]
 }
 export type HallSnapshot = {
   barangay: { barangay_id: number; barangay_name: string } | null
@@ -85,7 +87,11 @@ function toResident(r: HubResident, barangayName: string, copiedAt: number | nul
   }
 }
 
-function toCenter(c: HubCenter, barangayName: string, residents: Map<string, Resident>): EvacuationCenter {
+function toCenter(c: HubCenter, barangay: HallSnapshot['barangay'], residents: Map<string, Resident>): EvacuationCenter {
+  // The copy has every center in the city, so a center can belong to another barangay.
+  const barangayName = barangay?.barangay_name || 'This barangay'
+  const centerBarangay = c.barangay_id === barangay?.barangay_id ? barangayName : c.barangay_name || (c.barangay_id == null ? undefined : 'Another barangay')
+  const named = c.checkins.reduce((n, x) => n + (Number(x.headcount) || 1), 0)
   return {
     id: c.center_id,
     name: c.name || 'Evacuation center',
@@ -96,12 +102,13 @@ function toCenter(c: HubCenter, barangayName: string, residents: Map<string, Res
     status: c.status || 'Open',
     facilityType: c.type || undefined,
     barangayId: c.barangay_id,
-    barangayName,
+    barangayName: centerBarangay,
     // Changing a center (capacity, closing it) needs internet.
     editable: false,
     gpsLat: c.lat ?? undefined,
     gpsLong: c.lng ?? undefined,
-    households: new Set(c.checkins.map((x) => x.household_id || x.resident_uid).filter(Boolean)).size,
+    // The hall can only count households when it checked in everyone who is there.
+    households: named >= c.occupied ? new Set(c.checkins.map((x) => x.household_id || x.resident_uid).filter(Boolean)).size : undefined,
     residents: c.checkins.map((x, i) => {
       const r = x.resident_uid ? residents.get(x.resident_uid) : undefined
       return {
@@ -133,7 +140,7 @@ export async function fetchDashboardDataFromHub(): Promise<DashboardData & { bar
   return {
     residents,
     alerts: [],
-    evacuationCenters: snap.centers.map((c) => toCenter(c, barangayName, byUid)),
+    evacuationCenters: snap.centers.map((c) => toCenter(c, snap.barangay, byUid)),
     evacuationHistory: [],
     barangayId: String(snap.barangay?.barangay_id ?? ''),
     barangayName,

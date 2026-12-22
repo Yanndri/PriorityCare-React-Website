@@ -5,8 +5,8 @@
 -- It closes everything a rehearsal opened in that window, with realistic notes
 -- (the panel may read the database), so the next run starts clean.
 -- Only the service role / SQL Editor can run it (the apps cannot).
--- The hall laptop's own offline database (wifi-hub/data/barangay.db) is NOT touched:
--- reset that by deleting the file before the hub starts (see wifi-hub/README.md).
+-- Then on the hall laptop (hub screen, with internet): press Download now, then "Clear sent and rejected
+-- from this list". Its lists and center counts start clean too (see wifi-hub/README.md). No file to delete.
 create or replace function public.demo_reset(p_hours integer default 12, p_age_closed boolean default true)
 returns jsonb
 language plpgsql

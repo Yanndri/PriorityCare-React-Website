@@ -315,7 +315,9 @@ const TYPE = { FLOOD:'Flood', FIRE:'Fire', MEDICAL:'Medical', TRAPPED:'Trapped',
 const seen = new Set(); let first = true;
 
 let token = sessionStorage.getItem('hubToken') || '';
-let lastSnap = null; let wasUnlocked = false;
+let lastSnap = null; let lastRooms = ''; let wasUnlocked = false;
+// Staff are picking a center or typing a headcount in this list: don't redraw it now.
+const picking = (id) => $(id).contains(document.activeElement) && /SELECT|INPUT/.test(document.activeElement.tagName);
 async function api(path, body) {
   const headers = { 'X-Hub-Token': token };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -348,14 +350,30 @@ function whoHtml(r, s) {
     <div class="res-sub">Household: ${esc((hh && hh.name) || 'not linked')}${hh && hh.floor_level ? ' · ' + esc(nice(hh.floor_level)) : ''}${hh ? ' · ' + (hh.members.length + 1) + ' people' : ''}</div>
     ${membersHtml(hh)}
     ${w.emerg_name || w.emerg_no ? `<div class="res-sub">Emergency contact: ${esc(w.emerg_name || '')} ${esc(w.emerg_no || '')}</div>` : ''}
-    <div class="center">${w.center ? `Nearest evacuation center: ${esc(w.center.name)} · ${w.center.km} km from the ${esc(w.center_from)}${w.center.capacity ? ' · holds ' + w.center.capacity : ''}` : 'Nearest evacuation center: unknown (no location)'}</div>
+    <div class="center">${centerHtml(w)}</div>
   </div>`;
+}
+// [CENTER-FULL] The hub picked the nearest center with room for this group (nearestCenter in server.mjs).
+function centerHtml(w) {
+  const c = w.center;
+  if (!c) return 'Nearest evacuation center: unknown (no location)';
+  if (c.arrived) return `Checked in at ${esc(c.name)}`;
+  const place = `${esc(c.name)} · ${c.km} km from the ${esc(w.center_from)}`;
+  if (c.full) return `Every open evacuation center is full. Nearest: ${place}`;
+  return `Nearest evacuation center with space: ${place}${c.room ? ' · ' + esc(c.room) : ''}${
+    c.skipped ? `<div class="res-sub">${esc(c.skipped)}</div>` : ''}`;
 }
 
 // ---------- Hall staff answers and check-ins ----------
 let centers = [];
 const drafts = {}; // what staff picked in a check-in form, kept across the 2-second refresh
-const centerOptions = (selected) => centers.map((c) => `<option value="${c.center_id}"${String(c.center_id) === String(selected) ? ' selected' : ''}>${esc(c.name)}${c.capacity ? ' (holds ' + c.capacity + ')' : ''}</option>`).join('');
+const centerOptions = (selected) => centers.map((c) => `<option value="${c.center_id}"${String(c.center_id) === String(selected) ? ' selected' : ''}>${esc(c.name)}${c.room ? ' (' + esc(c.room) + ')' : ''}</option>`).join('');
+// [CENTER-FULL] A full center is never refused (people may already be standing there), only asked about.
+function roomOk(centerId, count) {
+  const c = centers.find((x) => String(x.center_id) === String(centerId)); const n = Number(count);
+  if (!c || c.free === null || !(n > c.free)) return true;
+  return confirm(`${c.name} ${c.full ? 'is full' : `has only ${c.free} space${c.free === 1 ? '' : 's'} left`}. Check in ${n} ${n === 1 ? 'person' : 'people'} there anyway?`);
+}
 const upTag = (a) => a.upload_status === 'uploaded' ? ' · <span style="color:var(--ok)">on the website</span>'
   : a.upload_status === 'failed' ? ` · <span style="color:var(--danger)">not sent: ${esc(a.upload_result || '')}</span>`
   : ' · waiting to upload';
@@ -448,7 +466,7 @@ function residentCheckinHtml(p) {
   const past = (p.checkins || []).map((c) => `<li>${clock(c.created_ms)} · ${c.headcount} at ${esc(c.center_name)}${upTag(c)}</li>`).join('');
   return `<div class="checkin" data-key="${esc(key)}" style="margin-top:6px">
       <span class="res-sub">Arrived at</span>
-      <select data-draft="center">${centerOptions(d.center)}</select>
+      <select data-draft="center">${centerOptions(d.center || (p.center && p.center.center_id))}</select>
       <input data-draft="count" type="number" min="1" max="50" value="${esc(count)}" aria-label="How many people">
       <span class="res-sub">people</span>
       <button class="btn sm" data-checkin-uid="${esc(p.uid)}">Check in</button>
@@ -478,12 +496,13 @@ document.addEventListener('click', async (ev) => {
     } else if (b.dataset.checkinReport || b.dataset.checkinUid) {
       const box = b.closest('.checkin');
       const body = { center_id: box.querySelector('select').value, headcount: box.querySelector('input').value };
+      if (!roomOk(body.center_id, body.headcount)) return;
       if (b.dataset.checkinReport) body.report_id = b.dataset.checkinReport; else body.resident_uid = b.dataset.checkinUid;
       b.disabled = true;
       const out = await api('/api/checkin', body);
       delete drafts[box.dataset.key];
       b.textContent = `✓ Checked in at ${out.action.center_name}`;
-      if (b.dataset.checkinUid) setTimeout(loadResidents, 1200);
+      if (b.dataset.checkinUid) setTimeout(loadResidents, 1000);
     } else return;
     tick();
   } catch (e) { alert(e.message); b.disabled = false; }
@@ -529,7 +548,11 @@ function renderCopy(s) {
   $('resBox').hidden = !s.unlocked;
   $('resHint').textContent = !s.pin_set ? 'Set a staff PIN first. Only people with the PIN can see residents.'
     : s.unlocked ? 'Unlocked on this laptop for this shift.' : 'Locked. Enter the staff PIN.';
-  if (s.unlocked && (!wasUnlocked || d.snapshot_ms !== lastSnap)) { wasUnlocked = true; lastSnap = d.snapshot_ms; loadResidents(); }
+  const rooms = (s.centers || []).map((c) => `${c.center_id} ${c.room}`).join() + ` ${d.tables.hall_pending} ${d.tables.hall_failed}`;
+  if (s.unlocked && (!wasUnlocked || d.snapshot_ms !== lastSnap)) { wasUnlocked = true; lastSnap = d.snapshot_ms; lastRooms = rooms; loadResidents(); }
+  // [CENTER-FULL] The free spaces changed (walk-ins must start at a center that still has room), or a
+  // check-in reached the website (its line must say so).
+  else if (s.unlocked && rooms !== lastRooms && !picking('resList')) { lastRooms = rooms; setTimeout(loadResidents, 1000); }
   if (!s.unlocked) { wasUnlocked = false; $('resList').innerHTML = ''; }
 }
 
@@ -592,9 +615,7 @@ function render(s) {
     $('list').innerHTML = '<p class="empty">No SOS yet. Phones on the hall WiFi send here when they cannot reach the internet.</p>';
     return;
   }
-  // Don't redraw while staff are picking a center or typing a headcount.
-  const busy = document.activeElement && $('list').contains(document.activeElement) && /SELECT|INPUT/.test(document.activeElement.tagName);
-  if (busy) return;
+  if (picking('list')) return;
   $('list').innerHTML = s.reports.map((r) => {
     const isNew = !first && !seen.has(r.id); seen.add(r.id);
     if (r.kind === 'cancel') {
@@ -664,7 +685,7 @@ function renderMap(s) {
   const pos = s.positions || [];
   const cen = (s.centers_map || []);
   const sig = JSON.stringify([sos.map((r) => [r.id, r.team && r.team.status, r.team && r.team.team, r.hall && r.hall.status]),
-    pos.map((p) => [p.rescuer_uid, p.lat, p.lng, p.at_ms]), cen.map((c) => c.center_id), tiles]);
+    pos.map((p) => [p.rescuer_uid, p.lat, p.lng, p.at_ms]), cen.map((c) => [c.center_id, c.room]), tiles]);
   if (!mapFitted) {
     const a = m.area;
     const pts = [...sos, ...pos].map((p) => [p.lat, p.lng]);
@@ -676,7 +697,7 @@ function renderMap(s) {
   mapLayer.clearLayers();
   for (const c of cen) {
     L.circleMarker([c.lat, c.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#15803d', fillOpacity: 1 })
-      .bindTooltip(`🏫 ${esc(c.name)}${c.capacity ? ' · holds ' + c.capacity : ''}`).addTo(mapLayer);
+      .bindTooltip(`🏫 ${esc(c.name)}${c.room ? ' · ' + esc(c.room) : ''}`).addTo(mapLayer);
   }
   for (const r of sos) {
     const t = r.team;

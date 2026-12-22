@@ -33,6 +33,7 @@ const MAX_TILES = 600;
 const TILE_SERVER = (process.env.HUB_TILE_SERVER || 'https://tile.openstreetmap.org').replace(/\/$/, ''); // a test can point this elsewhere
 const STALE_COPY_MS = 24 * 60 * 60_000; // warn when the offline copy is older than a day
 const WEB_CHECK_FOR_MS = 24 * 60 * 60_000; // ask the website about uploaded SOS from the last day
+const DAY_MS = 24 * 60 * 60_000;
 
 // ---------- Supabase address and publishable key ----------
 // From the environment, or the website's .env.local (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).
@@ -173,6 +174,14 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
   INSERT OR IGNORE INTO meta (key, value) VALUES ('created_ms', CAST(strftime('%s','now') AS INTEGER) * 1000);
 `);
+// Columns added after the first version: a laptop that already has a database gets them here.
+function addColumn(table, column, type = 'INTEGER') {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+addColumn('evacuation_centers', 'occupied'); // [CENTER-FULL] people inside, as the website counted them for this copy
+addColumn('evacuation_centers', 'reserved'); // [CENTER-FULL] places the website holds for people on the way
+addColumn('evacuation_centers', 'barangay_name', 'TEXT'); // the copy has every center in the city, not only this barangay's
+addColumn('hall_actions', 'ended_ms');       // [CENTER-FULL] a check-in that is over (everyone there went home)
 
 function saveReports() {
   const upsert = db.prepare(`INSERT INTO sos_reports (id, kind, resident_uid, contact, name, type, status, result, received_ms, synced_ms, data)
@@ -466,6 +475,7 @@ async function downloadSnapshot() {
   state.downloading = true;
   try {
     if (!(await checkOnline())) return;
+    const asked = Date.now(); // [CENTER-FULL] check-ins uploaded before this moment are in the website's count
     const snap = await sb('/rest/v1/rpc/hub_snapshot', { body: { p_hub_id: hub.hub_id, p_key: hub.secret }, timeoutMs: 20000 });
     // Never swap a good copy for a broken one: keep the old copy if this one looks incomplete.
     if (!snap || !Array.isArray(snap.residents) || !Array.isArray(snap.centers)) {
@@ -493,8 +503,14 @@ async function downloadSnapshot() {
         m.run(x.member_id, x.household_id, x.name || null, x.relationship || null, x.sex || null, x.birthdate || null,
           x.age_group || null, b(x.is_pregnant), x.mobility || null, x.needs || null);
       }
-      const c = db.prepare('INSERT INTO evacuation_centers VALUES (?,?,?,?,?,?,?,?)');
-      for (const x of snap.centers || []) c.run(x.center_id, x.name || null, x.type || null, n(x.lat), n(x.lng), n(x.capacity), x.status || null, n(x.barangay_id));
+      const c = db.prepare(`INSERT INTO evacuation_centers (center_id, name, type, lat, lng, capacity, status, barangay_id, occupied, reserved, barangay_name)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+      for (const x of snap.centers || []) {
+        c.run(x.center_id, x.name || null, x.type || null, n(x.lat), n(x.lng), n(x.capacity), x.status || null, n(x.barangay_id), n(x.occupied), n(x.reserved),
+          x.barangay_name || null);
+      }
+      setMeta('centers_counted_ms', snap.centers.some((x) => x.occupied != null) ? asked : 0);
+      endOldCheckins(asked);
       if (Array.isArray(snap.rescuers)) { // older hub_snapshot versions have no rescuers: keep what we had
         db.exec('DELETE FROM rescue_teams; DELETE FROM rescuers;');
         const t = db.prepare('INSERT INTO rescue_teams VALUES (?,?,?,?)');
@@ -519,21 +535,76 @@ async function downloadSnapshot() {
   }
 }
 
+// [CENTER-FULL] When the website counts nobody in a center any more (everyone went home), the hall's old
+// check-ins there are over, so its lists start clean too. One the website refused is over after a day.
+function endOldCheckins(asked) {
+  db.prepare(`UPDATE hall_actions SET ended_ms = ? WHERE kind = 'checkin' AND ended_ms IS NULL AND (
+      (upload_status = 'uploaded' AND uploaded_ms <= ? AND center_id IN (SELECT center_id FROM evacuation_centers WHERE occupied = 0))
+      OR (upload_status = 'failed' AND created_ms < ?))`).run(asked, asked, asked - DAY_MS);
+  // Someone whose last check-in is over is not at an earlier center either.
+  db.prepare(`UPDATE hall_actions SET ended_ms = ? WHERE kind = 'checkin' AND ended_ms IS NULL AND EXISTS (SELECT 1 FROM hall_actions later
+      WHERE later.kind = 'checkin' AND later.ended_ms IS NOT NULL AND later.resident_uid = hall_actions.resident_uid AND later.created_ms > hall_actions.created_ms)`).run(asked);
+}
+
 // ---------- Who sent this SOS? (step 4) ----------
 function distanceKm(aLat, aLng, bLat, bLng) {
   const rad = (d) => (d * Math.PI) / 180;
   const x = Math.sin(rad(bLat - aLat) / 2) ** 2 + Math.cos(rad(aLat)) * Math.cos(rad(bLat)) * Math.sin(rad(bLng - aLng) / 2) ** 2;
   return 6371 * 2 * Math.asin(Math.sqrt(x));
 }
-function nearestCenter(lat, lng) {
-  if (lat == null || lng == null) return null;
-  let best = null;
-  for (const c of db.prepare('SELECT * FROM evacuation_centers WHERE lat IS NOT NULL AND lng IS NOT NULL').all()) {
-    if (/closed|inactive|full/i.test(c.status || '')) continue;
-    const km = distanceKm(lat, lng, c.lat, c.lng);
-    if (!best || km < best.km) best = { center_id: c.center_id, name: c.name, capacity: c.capacity, km: Math.round(km * 100) / 100 };
+// ---------- [CENTER-FULL] Full, go next: which centers have room, with no internet ----------
+// The hall screen, the website's Hall mode and the rescuer phones all read this one count:
+//   people inside = what the website counted when this laptop last copied the barangay
+//                 + people this hall checked in that were not in that count yet
+//   free spaces   = capacity - people inside - places the website holds for people on the way
+// Someone checked in twice counts once, at the last center they were checked in to.
+function checkinsNow() {
+  const countedAt = Number(getMeta('centers_counted_ms')) || 0;
+  const last = new Map(); // person -> their newest check-in
+  for (const a of db.prepare(`SELECT center_id, center_name, report_id, resident_uid, resident_name, household_id, headcount, created_ms, upload_status, uploaded_ms
+      FROM hall_actions WHERE kind = 'checkin' AND ended_ms IS NULL ORDER BY created_ms`).all()) {
+    last.set(a.resident_uid || a.report_id || a.resident_name, { ...a, counted: a.upload_status === 'uploaded' && a.uploaded_ms <= countedAt });
   }
-  return best;
+  return [...last.values()];
+}
+function centersNow() {
+  const here = checkinsNow();
+  return db.prepare('SELECT * FROM evacuation_centers ORDER BY name').all().map((c) => {
+    const checkins = here.filter((a) => (a.center_id != null ? a.center_id === c.center_id : a.center_name === c.name));
+    const occupied = (c.occupied || 0) + checkins.reduce((n, a) => n + (a.counted ? 0 : Number(a.headcount) || 0), 0);
+    const free = /full/i.test(c.status || '') ? 0
+      : c.capacity > 0 ? Math.max(0, c.capacity - occupied - (c.reserved || 0)) : null; // null: its capacity is not set
+    return { ...c, occupied, free, full: free === 0, closed: /closed|inactive/i.test(c.status || ''), checkins,
+      room: free === null ? '' : free === 0 ? 'FULL' : `${free} of ${c.capacity} space${c.capacity === 1 ? '' : 's'} free` };
+  });
+}
+// The nearest open center with room for the whole group. If a nearer one was passed over, say why.
+function nearestCenter(lat, lng, people, centers) {
+  if (lat == null || lng == null) return null;
+  let nearest = null; let withRoom = null; let fits = null;
+  for (const c of centers) {
+    if (c.closed || c.lat == null || c.lng == null) continue;
+    const at = { c, km: distanceKm(lat, lng, c.lat, c.lng) };
+    const nearer = (best) => (!best || at.km < best.km ? at : best);
+    nearest = nearer(nearest);
+    if (!c.full) withRoom = nearer(withRoom);
+    if (c.free === null || c.free >= people) fits = nearer(fits);
+  }
+  const pick = fits || withRoom || nearest; // when every center is full: the nearest one, marked full
+  if (!pick) return null;
+  const { center_id, name, capacity, free, full, room } = pick.c;
+  const passed = nearest.c;
+  return { center_id, name, capacity, free, full, room, km: Math.round(pick.km * 100) / 100,
+    skipped: passed === pick.c ? null
+      : passed.full ? `${passed.name} is nearer but full.`
+      : `${passed.name} is nearer but has only ${passed.free} space${passed.free === 1 ? '' : 's'} left.` };
+}
+// Where a household should go: the center this hall already checked them in to, or else the nearest with room.
+function centerFor(uid, lat, lng, people, centers) {
+  const at = centers.find((c) => c.checkins.some((a) => a.resident_uid === uid));
+  if (!at) return nearestCenter(lat, lng, people, centers);
+  const km = [lat, lng, at.lat, at.lng].every((v) => v != null) ? Math.round(distanceKm(lat, lng, at.lat, at.lng) * 100) / 100 : null;
+  return { center_id: at.center_id, name: at.name, capacity: at.capacity, km, arrived: true };
 }
 function householdOf(householdId) {
   if (!householdId) return null;
@@ -541,17 +612,19 @@ function householdOf(householdId) {
   const members = db.prepare('SELECT name, relationship, age_group, is_pregnant, mobility, needs FROM household_members WHERE household_id = ? ORDER BY name').all(householdId);
   return { name: h?.name || null, sitio: h?.sitio || null, floor_level: h?.floor_level || null, members };
 }
-function lookupResident(rep) {
+const householdSize = (household) => (household ? household.members.length + 1 : 1);
+function lookupResident(rep, centers = centersNow()) {
   const res = db.prepare('SELECT * FROM residents WHERE uid = ?').get(rep.uid || '')
     || (contactKey(rep.contact) && db.prepare('SELECT * FROM residents WHERE contact_key = ?').get(contactKey(rep.contact)));
   if (!res) return { found: false };
   const lat = rep.lat ?? res.lat; const lng = rep.lng ?? res.lng;
+  const household = householdOf(res.household_id);
   return {
     found: true,
     name: res.name, contact: res.contact, verified: !!res.verified, sitio: res.sitio, address: res.address, landmark: res.landmark,
     mobility: res.mobility, is_pregnant: !!res.is_pregnant, needs: res.needs, emerg_name: res.emerg_name, emerg_no: res.emerg_no,
-    household: householdOf(res.household_id),
-    center: nearestCenter(lat, lng),
+    household,
+    center: centerFor(res.uid, lat, lng, rep.headcount || householdSize(household), centers), // [CENTER-FULL]
     center_from: rep.lat != null ? 'SOS location' : 'home pin',
   };
 }
@@ -610,14 +683,19 @@ function unlocked(req) {
 }
 function residentsList(q, limit = 200) {
   const term = `%${String(q || '').trim().toLowerCase()}%`;
-  const rows = db.prepare(`SELECT uid, name, contact, verified, sitio, address, landmark, mobility, is_pregnant, needs, household_id
+  const rows = db.prepare(`SELECT uid, name, contact, verified, sitio, address, landmark, mobility, is_pregnant, needs, household_id, lat, lng
     FROM residents WHERE lower(coalesce(name,'')) LIKE ? OR coalesce(contact,'') LIKE ? OR lower(coalesce(sitio,'')) LIKE ? OR lower(coalesce(address,'')) LIKE ?
     ORDER BY name LIMIT ?`).all(term, term, term, term, limit);
-  return rows.map((r) => ({ ...r, verified: !!r.verified, is_pregnant: !!r.is_pregnant, household: householdOf(r.household_id) }));
+  const centers = centersNow();
+  return rows.map(({ lat, lng, ...r }) => {
+    const household = householdOf(r.household_id);
+    return { ...r, verified: !!r.verified, is_pregnant: !!r.is_pregnant, household,
+      center: centerFor(r.uid, lat, lng, householdSize(household), centers) }; // [CENTER-FULL] picked first in the check-in list
+  });
 }
 
 // Hall mode on the website: everything the admin dashboard needs to open offline, read from this
-// barangay's offline copy. Read only. Check-ins at the hall count toward each center's occupancy.
+// barangay's offline copy. Read only.
 function hallSnapshot() {
   const members = db.prepare('SELECT * FROM household_members ORDER BY name').all();
   const byHousehold = new Map();
@@ -634,16 +712,10 @@ function hallSnapshot() {
       members: byHousehold.get(r.household_id) || [],
     };
   });
-  const checkins = db.prepare(`SELECT center_id, center_name, resident_uid, resident_name, household_id, headcount, created_ms
-    FROM hall_actions WHERE kind = 'checkin' ORDER BY created_ms`).all();
-  const centers = db.prepare('SELECT * FROM evacuation_centers ORDER BY name').all().map((c) => {
-    const here = checkins.filter((x) => (x.center_id != null ? x.center_id === c.center_id : x.center_name === c.name));
-    return { ...c, occupied: here.reduce((n, x) => n + (Number(x.headcount) || 0), 0), checkins: here };
-  });
   return {
     barangay: hub ? { barangay_id: hub.barangay_id, barangay_name: hub.barangay_name } : null,
     copied_at: getMeta('snapshot_ms') ? Number(getMeta('snapshot_ms')) : null,
-    residents, centers,
+    residents, centers: centersNow(), // [CENTER-FULL]
   };
 }
 
@@ -727,15 +799,14 @@ function devicesList() {
 // The hall's SOS list for an allowed rescuer phone (rescuers offline, step 3): every SOS that
 // still needs help (not canceled, not rejected, hall has not marked it Rescued), with who sent
 // it from the offline copy, plus the evacuation centers for the map.
-function rescuerSosList(unitId = null) {
-  const DAY = 24 * 60 * 60_000;
+function rescuerSosList(unitId = null, centers = centersNow()) {
   return reports
-    .filter((r) => r.kind !== 'cancel' && (r.status === 'queued' || r.status === 'synced') && Date.now() - r.received_ms < DAY)
+    .filter((r) => r.kind !== 'cancel' && (r.status === 'queued' || r.status === 'synced') && Date.now() - r.received_ms < DAY_MS)
     .filter((r) => !webClosed(r)) // closed or cancelled on the website since it was uploaded
     .map((r) => ({ r, hall: latestStatus(r.id) }))
     .filter(({ hall }) => hall?.status !== 'rescued')
     .map(({ r, hall }) => {
-      const who = lookupResident(r);
+      const who = lookupResident(r, centers);
       const home = who.found ? db.prepare('SELECT lat, lng FROM residents WHERE uid = ? OR contact_key = ?').get(r.uid || '', contactKey(r.contact) || '') : null;
       return {
         id: r.id, type: r.type, received_ms: r.received_ms, headcount: r.headcount, note: r.note,
@@ -749,8 +820,11 @@ function rescuerSosList(unitId = null) {
     })
     .sort((a, b) => a.received_ms - b.received_ms); // oldest waiting first
 }
-const rescuerCenters = () => db.prepare('SELECT center_id, name, type, lat, lng, capacity, status FROM evacuation_centers WHERE lat IS NOT NULL AND lng IS NOT NULL ORDER BY name').all()
-  .filter((c) => !/closed|inactive/i.test(c.status || ''));
+// Open centers with their free spaces, full ones last [CENTER-FULL]. The phones and the map get only those with a pin.
+const openCenters = (centers = centersNow()) => centers.filter((c) => !c.closed)
+  .map(({ center_id, name, type, lat, lng, capacity, status, occupied, free, full, room }) => ({ center_id, name, type, lat, lng, capacity, status, occupied, free, full, room }))
+  .sort((a, b) => a.full - b.full); // the list is already in name order
+const rescuerCenters = (centers) => openCenters(centers).filter((c) => c.lat != null && c.lng != null);
 const devicesWaiting = () => db.prepare("SELECT COUNT(*) AS n FROM rescuer_devices WHERE status = 'pending'").get().n;
 
 // ---------- Hall staff answers and check-ins (step 5) ----------
@@ -994,7 +1068,7 @@ async function saveMapTiles() {
 // who sent an SOS here), newest check-in per person, so Who has evacuated can still list them.
 function othersCheckedIn() {
   const rows = db.prepare(`SELECT report_id, resident_uid, resident_name, center_name, headcount, created_ms, upload_status, upload_result
-    FROM hall_actions WHERE kind = 'checkin' AND (resident_uid IS NULL OR resident_uid NOT IN (SELECT uid FROM residents))
+    FROM hall_actions WHERE kind = 'checkin' AND ended_ms IS NULL AND (resident_uid IS NULL OR resident_uid NOT IN (SELECT uid FROM residents))
     ORDER BY created_ms DESC`).all();
   const people = new Map();
   for (const r of rows) {
@@ -1009,9 +1083,7 @@ function othersCheckedIn() {
   }
   return [...people.values()];
 }
-const checkinsForResident = (uid) => db.prepare("SELECT center_name, headcount, created_ms, upload_status, upload_result FROM hall_actions WHERE kind = 'checkin' AND resident_uid = ? ORDER BY created_ms DESC").all(uid || '');
-const centersList = () => db.prepare("SELECT center_id, name, capacity, status FROM evacuation_centers ORDER BY name").all()
-  .filter((c) => !/closed|inactive/i.test(c.status || ''));
+const checkinsForResident = (uid) => db.prepare("SELECT center_name, headcount, created_ms, upload_status, upload_result FROM hall_actions WHERE kind = 'checkin' AND ended_ms IS NULL AND resident_uid = ? ORDER BY created_ms DESC").all(uid || '');
 
 // ---------- HTTP helpers ----------
 function send(res, status, body, type = 'application/json') {
@@ -1274,10 +1346,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/api/rescuer/sos') {
       const d = allowedRescuer(req);
-      const sos = rescuerSosList(d.unit_id);
+      const centers = centersNow();
+      const sos = rescuerSosList(d.unit_id, centers);
       return send(res, 200, { ok: true, hub: hub?.name || 'Barangay WiFi hub', barangay: hub?.barangay_name || null,
         online: state.online, me: { name: d.name, team: d.team_name, unit_id: d.unit_id, claims: sos.filter((s) => s.mine).length },
-        sos, centers: rescuerCenters(),
+        sos, centers: rescuerCenters(centers),
         copy_ms: Number(getMeta('snapshot_ms')) || null, copy_stale: dbInfo().snapshot_stale });
     }
 
@@ -1325,6 +1398,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/state') {
       const open = unlocked(req);
+      const centers = centersNow();
       return send(res, 200, {
         ...state, port: PORT, addresses: lanAddresses(), fixed_ip: FIXED_IP,
         hub: hub ? { hub_id: hub.hub_id, name: hub.name, barangay_id: hub.barangay_id, barangay_name: hub.barangay_name, paired_at: hub.paired_at } : null,
@@ -1333,12 +1407,12 @@ const server = http.createServer(async (req, res) => {
         reports: reports.map(({ from_ip, ...r }) => {
           if (r.kind === 'cancel') return r;
           const out = { ...r, hall: latestStatus(r.id), team: teamState(r.id) };
-          if (open) Object.assign(out, { who: lookupResident(r), hall_log: hallFor(r.id), team_log: teamActionsFor(r.id) });
+          if (open) Object.assign(out, { who: lookupResident(r, centers), hall_log: hallFor(r.id), team_log: teamActionsFor(r.id) });
           return out;
         }),
-        centers: open ? centersList() : [],
+        centers: open ? openCenters(centers) : [],
         rescuers_waiting: devicesWaiting(),
-        teams: teamsList(), positions: teamPositions(), centers_map: rescuerCenters(),
+        teams: teamsList(), positions: teamPositions(), centers_map: rescuerCenters(centers),
         map: { saving: !!state.savingMap, error: state.mapError || null, area: JSON.parse(getMeta('tiles_area') || 'null') || mapArea() },
         rescuer_devices: open ? devicesList() : [],
         resultText: RESULT_TEXT, cancelText: CANCEL_REASONS, hallText: HALL_STATUS, db: dbInfo(),
