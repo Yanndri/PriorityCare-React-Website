@@ -129,6 +129,7 @@ export function normalizeName(name: string) {
     .replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
+// [HOW] Matching names with typos: Jaro-Winkler gives 0 to 1 for how alike two names are ("Jon" and "John"). 0.85 and up counts as the same first name.
 /** Jaro-Winkler similarity in [0, 1]. */
 export function jaroWinkler(a: string, b: string) {
   if (a === b) return a.length ? 1 : 0
@@ -176,6 +177,7 @@ const FIRST_NAME_SIMILAR = 0.85 // Jaro-Winkler similarity, a standard measure f
 
 const words = (name: string | null) => normalizeName(name ?? '').split(' ').filter(Boolean)
 
+// [HOW] Missing person found? Same last name, same or nearly the same first name, same sex, age within 5 years. Staff confirm every match, nothing closes by itself.
 export function checkCandidate(report: MissingPersonReport, resident: RegistryResident, asOf: Date): MatchCandidate | null {
   const kind = resident.kind ?? 'resident'
   // A report about a known person: only that person's own record is an exact match.

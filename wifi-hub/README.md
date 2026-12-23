@@ -29,6 +29,7 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
 | Check-in at an evacuation center (from an SOS or a walk-in) | Yes | Headcounts per center even during the outage |
 | Rescue teams claim an SOS, then I'm with them / Rescued / Brought to center | Yes (rescuer phones on the hall WiFi) | One team per SOS, the hall and the resident see who is coming |
 | Where each team was last seen, on a map with SOS and evacuation centers | Yes (street map saved once while online) | The hall sees the whole picture with no internet |
+| People from other barangays: SOS (WiFi or Bluetooth), check-in, their rescue teams | Yes | Any resident gets help at any hall |
 | Upload to the website | When internet returns | SOS first, then team tickets, then the answers, never twice |
 
 ## One-time setup
@@ -52,13 +53,17 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
      phone to phone over Bluetooth and were brought online by a phone with internet
    - `20261218_03_ble_rescuer.sql`: rescuers accept a Bluetooth SOS offline, and a cancel sent over Bluetooth
    - `20261222_01_hub_snapshot_occupancy.sql`: the copy also says how many people are in each center
+   - `20261223_01_ble_late_upload.sql`: a Bluetooth rescue that uploads late never closes a newer SOS
+   - `20261224_02_hub_visitors_and_move.sql`: short details of other barangays' people (`hub_visitors`), their
+     check-ins are accepted, and a hub can move to another barangay (`hub_move`)
 2. **Router.** The SIM is already inside (behind a sealed cover; leave it closed). Power the router on.
    Load the SIM or use a promo in the Globe At Home app when you want the router itself to have
    internet. Use the WiFi name and key printed on the router's label. Do not write the key in this repo.
 3. **Laptop.** Install Node 22.13 or newer (it has SQLite built in). Connect the laptop to the router's
    WiFi. In Windows, set that WiFi to a **Private** network so phones can reach the laptop, and allow
    Node through the firewall when Windows asks.
-4. **Start the hub.** Double-click `wifi-hub/start-hub.bat`. It opens the hub screen
+4. **Start the hub.** Double-click `start-prioritycare.bat` in the website folder: it starts the hub and the
+   admin website together, each in its own window. For the hub only: `wifi-hub/start-hub.bat`. It opens the hub screen
    (`http://localhost:8787`) and starts the hub again by itself if it stops. Or, from the website repo
    folder in cmd: `node wifi-hub/server.mjs`.
    To start it every time the laptop turns on (after a power cut): press Win+R, type `shell:startup`,
@@ -94,9 +99,10 @@ Rescuers use the hall hub too. A rescuer phone must be **allowed by the hall** f
    tap **Find hall**, then **Connect to hall**. It says "Waiting for the hall…".
 2. On the laptop (unlocked with the staff PIN): the **Rescuer phones** card shows the name and team.
    Press **Allow**. The phone says "Connected to the hall" within 5 seconds. It stays allowed for 12 hours;
-   **Remove** stops it at once.
-Only rescuers on the barangay's copied list can ask (accounts that are active, assigned to this barangay
-or in one of its teams).
+   **Remove** stops it at once. In Hall mode the website shows the same request with **Allow** (Today and
+   Rescue requests).
+Only active rescuer accounts on the laptop's copy can ask. A rescuer from another barangay can ask too: the
+card says "Visitor from Ibabao", and staff still decide with **Allow**.
 
 Then, on the rescuer's home screen, **🏛️ Hall SOS** (red number = SOS waiting) opens the hall's SOS list.
 Each card has the team buttons, in the same style as the rescue card on the home screen:
@@ -130,6 +136,35 @@ them on **Who has evacuated**). The ticket says "Sent through the barangay hall 
 lists each step "through the barangay hall WiFi". If the website already has a ticket for that SOS, or
 someone changed the hub's ticket on the website, **the website wins**: the field update is only added to
 the ticket's History as a note.
+
+## People from other barangays
+
+Works by itself. Code: Ctrl+F `[HUB-VISITORS]` in `server.mjs`.
+
+- Each hub belongs to one barangay, but its copy also has **short details of everyone else**: name, mobile
+  number, family, special needs and home pin. Not copied: birthdate, full address, sitio, landmark,
+  emergency contact and email.
+- A visitor's SOS arrives over the hall WiFi or Bluetooth like any other, with a blue **Visitor from Ibabao**
+  tag. On the website it is filed under the hub's barangay, and the visitor's own admin sees it too.
+- **Residents (offline)** lists the hub's own barangay. Type a name to find anyone from another barangay, for
+  example to check in a walk-in. The check-in is saved under the barangay the person lives in.
+- A rescue team from another barangay can be sent by the hall while one of its phones is allowed.
+
+For a real city with hundreds of thousands of people, the copy would be limited to nearby barangays: it is
+downloaded again every 5 minutes.
+
+## Move the hub to another barangay
+
+Code: Ctrl+F `[HUB-MOVE]` in `server.mjs` and `src/components/HubMoveCard.tsx`.
+
+1. On the hall laptop, with internet, an admin of the **new** barangay signs in on the website.
+2. **Today** shows "The WiFi hub on this laptop serves San Roque". Press **Move it to Ibabao**.
+   A super admin sees **Change barangay** and picks one.
+3. Type the hub's staff PIN and press **Move the hub**.
+
+The hub first uploads what is still waiting. If something can't be uploaded, it does not move. Then it copies
+the new barangay's full list and saves its street map. Nothing is erased: older SOS stay under the old
+barangay, and the staff PIN and allowed rescuer phones stay the same. Other browsers must type the PIN again.
 
 ## Full, go next (evacuation centers)
 
@@ -170,8 +205,8 @@ For a resident who is out of range of the hall WiFi and has no internet.
    the app's repo.
 
 What goes over the air is scrambled (AES): only the location, the type of help, the headcount and
-the account id. The hall finds the name in its offline resident list, so the person must be a
-resident of this barangay (or a phone with internet must carry it). The note the resident typed stays
+the account id. The hall finds the name in its offline copy, which has the residents of every
+barangay. Someone who registered after the last copy is not in it yet (a phone with internet must carry it). The note the resident typed stays
 on their phone. The key is inside every copy of the app, so this hides the SOS from Bluetooth scanner
 apps; it is not strong security.
 
@@ -224,7 +259,11 @@ the hub is paired with San Roque.
    **Sync now** uploads at once.
 
 Tip: one active SOS per resident. If you cancel and send again while offline, the hub uploads them in
-the order they happened, so the cancel closes the old SOS and the new one stays active.
+the order they happened, so the cancel closes the old SOS and the new one stays active. A cancel over the
+hall WiFi closes every SOS of that resident that is still open at the hall.
+
+Rescued and then a new SOS, all while offline: the first SOS goes up together with its rescue, which
+closes its ticket. Only then the second one goes up, so each SOS gets its own ticket.
 
 ## Safety checks built in
 
@@ -232,7 +271,8 @@ the order they happened, so the cancel closes the old SOS and the new one stays 
   the contact number. Someone on the WiFi who knows a phone number cannot raise an SOS for it.
 - Every SOS, cancel, answer and check-in has its own id, so uploading it twice does nothing the second time.
 - The hub uploads oldest first, SOS before answers. An older 🚑 / ✅ press never overwrites a newer one.
-- A hub can only check in residents of its own barangay, and only read its own barangay's residents.
+- A hub reads the full details of its own barangay only. Of other barangays it gets only what a rescue needs.
+- Moving a hub needs three things: the laptop itself, its staff PIN, and an admin of the new barangay signed in.
 - The hub screen, the residents list and all staff actions only work from the laptop itself; phones
   can only send, cancel and check an SOS.
 - Resident details need the staff PIN. The PIN is stored as a salted hash, an unlock lasts one 8-hour
@@ -241,6 +281,7 @@ the order they happened, so the cancel closes the old SOS and the new one stays 
   (answers, check-ins), never edit residents, so nothing can clash when it syncs.
 - A new copy that looks broken (missing lists, or no residents when the laptop has some) is refused,
   and the old copy is kept. The hub screen and rescuer phones warn when the copy is over a day old.
+- A finished rescue is never erased: a cancel that arrives after Rescued or Brought to center is not used.
 - A staff answer whose SOS never reached the website (canceled first, or cleared) is marked "not sent"
   instead of retrying forever.
 - Team steps are checked by the hall as they arrive: only the team that has the SOS can update it, and an
@@ -259,7 +300,7 @@ the order they happened, so the cancel closes the old SOS and the new one stays 
 | `data/barangay.db` | This barangay's offline database (SQLite): `sos_reports`, `residents`, `households`, `household_members`, `evacuation_centers`, `hall_actions`, `rescue_teams`, `rescuers`, `rescuer_devices`, `team_actions`, `team_positions`, `meta`. Ignored by git. |
 | `data/tiles/` | The saved street map (OpenStreetMap pictures). Ignored by git. |
 | `vendor/leaflet/` | The map library (Leaflet 1.9.4, BSD-2-Clause licence in the folder). |
-| `data/hub.json` | The pairing (hub id and secret) and the staff PIN hash. Ignored by git. Delete it to pair again. |
+| `data/hub.json` | The pairing (hub id and secret) and the staff PIN hash. Ignored by git. Delete it to pair again (to change barangay, use **Move the hub** instead). |
 | `../supabase/migrations/202612*_*.sql` | The Supabase side (see One-time setup). |
 | App: `src/lib/localHub.js`, `src/components/HubSetting.jsx` | The app's fallback to the hub, the team steps saved on the phone, and the hub address setting. |
 | App: `src/app/(rescuer)/hall.jsx` | The rescuer's Hall SOS list with the team buttons. |

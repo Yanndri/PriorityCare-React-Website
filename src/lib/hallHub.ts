@@ -3,6 +3,7 @@
 // Hall mode uses it instead of Supabase when the internet is down.
 
 import type { StaffProfile } from './staffProfile'
+import { supabase } from './supabaseClient'
 
 export const HUB_URL = String(import.meta.env.VITE_HUB_URL || 'http://localhost:8787').replace(/\/$/, '')
 
@@ -69,6 +70,24 @@ export type HubInfo = {
 export async function getHubInfo(): Promise<HubInfo> {
   const s = await hubFetch<HubInfo>('/api/state')
   return { hub: s.hub, pin_set: s.pin_set, unlocked: s.unlocked }
+}
+
+/**
+ * [HUB-MOVE] The hub on this laptop serves another barangay from now on. Needs the hall's staff PIN and an
+ * admin of the new barangay signed in here. Can take a while: it uploads first, then copies the new residents.
+ */
+export async function moveHub(barangayId: number, pin: string, isBarangayAdmin: boolean) {
+  const { data } = await supabase.auth.getSession()
+  const out = await hubFetch<{ barangay_name: string; residents: number; copied: boolean; token: string }>('/api/move', {
+    body: { access_token: data.session?.access_token, barangay_id: barangayId, pin }, timeoutMs: 90000,
+  }).catch((e: unknown) => {
+    // A hub started before this feature does not know the question.
+    if (e instanceof HubError && e.status === 404) throw new HubError('The hub is running an older version. Close its black window, start it again, then try once more.', 404)
+    throw e
+  })
+  // The new barangay's admin stays signed in if the internet drops (hallProfileForLastAdmin below).
+  if (isBarangayAdmin) { saveHallToken(out.token); write(STAFF_KEY, null) }
+  return out
 }
 
 // ---------- Staff PIN sign-in ----------

@@ -17,6 +17,7 @@ import { AppHeader } from './components/AppHeader'
 import { Sidebar } from './components/Sidebar'
 import { OperationBar } from './components/OperationBar'
 import { HallModeBar } from './components/HallModeBar'
+import { HubMoveCard } from './components/HubMoveCard'
 import { signedInWithPin } from './lib/hallHub'
 import { fetchDashboardDataFromHub } from './api/hallApi'
 import { HallRescuePage } from './pages/HallRescuePage'
@@ -262,6 +263,20 @@ function App({ profile }: AppProps) {
   useLiveSignal(['residents', 'accounts', 'centers', 'evacuation', 'shelter_plans'], () => {
     if (assignedBarangayId) void reloadDashboardData().catch(() => { /* keep what is shown */ })
   }, !isLoadingDatabase && !hall.on)
+
+  // [HOW] Hall mode has no live signal from Supabase, so the page asks the hub on this laptop again every 5 seconds.
+  // Someone a rescuer brought to a center then shows in Evac centers without pressing refresh.
+  useEffect(() => {
+    if (!hall.on || !assignedBarangayId) return
+    let active = true
+    const timer = setInterval(() => {
+      void fetchDashboardDataFromHub().then((data) => {
+        // Nothing new: keep what is on the screen, so open lists and map labels are not redrawn.
+        if (active) setDashboardData((now) => (JSON.stringify(now) === JSON.stringify(data) ? now : data))
+      }).catch(() => { /* the hub is restarting: keep what is shown */ })
+    }, 5000)
+    return () => { active = false; clearInterval(timer) }
+  }, [hall.on, assignedBarangayId])
 
   function changeScope(next: string) {
     if (!isSuperAdmin || next === scope) return
@@ -637,6 +652,15 @@ function App({ profile }: AppProps) {
           {activeMenu === 'home' && hall.on && (
             <HallTodayPage summary={hallSummary.summary} error={hallSummary.error} barangayName={assignedBarangayName || 'the barangay'}
               centers={liveEvacuationCenters} onOpen={setActiveMenu} />
+          )}
+
+          {/* [HUB-MOVE] Only on the laptop where the WiFi hub is running. */}
+          {activeMenu === 'home' && !hall.on && (
+            <HubMoveCard
+              ownBarangay={!isSuperAdmin && profile.assignedBarangayId != null
+                ? { barangay_id: profile.assignedBarangayId, barangay_name: assignedBarangayName || 'your barangay' } : null}
+              choices={barangayOptions}
+            />
           )}
 
           {activeMenu === 'home' && !hall.on && (

@@ -34,6 +34,7 @@ type RequireStaffRoleProps = {
 //   - a browser signed in with the hall's staff PIN, or
 //   - the admin who signed in online before, if they belong to the hub's barangay.
 // Everyone else goes to the login page, which then asks for the staff PIN.
+// [HOW] Can someone open the admin page by typing its address? No, this guard sends them away. Even without it, the database (Row Level Security, RLS) shows a login only its own data.
 export function RequireStaffRole({ role, children }: RequireStaffRoleProps) {
   const hall = useHallMode()
   const [state, setState] = useState<GuardState>({ status: 'checking' })

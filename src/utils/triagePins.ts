@@ -61,6 +61,7 @@ export function personTags(p: VpiPerson, asOf = vpiToday()) {
 
 const bandColour = { CRITICAL: 'red', ASSISTED: 'yellow', LOW: 'green' } as const
 
+// [HOW] Pin colors (triage): red = Critical (70+), yellow = Assisted (40 to 69), green = Low, from the household priority score.
 /**
  * One pin per household (or per resident with no household), colored by the household VPI:
  * Red = Critical (70+), Yellow = Assisted (40–69), Green = Low.

@@ -15,6 +15,7 @@ if (!hasSupabaseConfig) {
   console.warn('Missing Supabase environment variables. Add them to .env.local before starting the app.')
 }
 
+// [HOW] API key in the website: this key is public by design. What a login can see or change is decided in the database by Row Level Security (RLS).
 export const supabase = createClient(
   supabaseUrl ?? 'https://invalid.local',
   supabaseAnonKey ?? 'missing-anon-key',

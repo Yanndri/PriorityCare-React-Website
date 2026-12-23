@@ -22,6 +22,7 @@ type HubResident = {
 type HubCheckin = {
   center_id: number | null; center_name: string | null; resident_uid: string | null; resident_name: string | null
   household_id: string | null; headcount: number | null; created_ms: number
+  from?: string | null // [HUB-VISITORS] the barangay they live in, when it is not this one
 }
 // occupied: what the website counted in the last copy, plus the hall's own check-ins since then [CENTER-FULL].
 // checkins: only the people this hall checked in, so there can be more people inside than names here.
@@ -114,7 +115,7 @@ function toCenter(c: HubCenter, barangay: HallSnapshot['barangay'], residents: M
       return {
         id: x.resident_uid || `walkin-${c.center_id}-${i}`,
         name: x.resident_name || r?.name || 'Walk-in',
-        barangay: barangayName,
+        barangay: x.from || barangayName,
         constraint: r?.constraint ?? 'Can walk',
         evacuationStatus: 'Checked in at the hall',
         headcount: Number(x.headcount) || 1,

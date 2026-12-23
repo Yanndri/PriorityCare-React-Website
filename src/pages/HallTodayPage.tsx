@@ -3,6 +3,7 @@
 
 import type { EvacuationCenter, MenuKey } from '../types/dashboard'
 import type { HallSummary } from '../lib/useHallSummary'
+import { HallRescuerRequests } from '../components/HallRescuerRequests'
 import { Icon } from '../components/Icon'
 import '../components/TodayTasks.css'
 
@@ -36,7 +37,8 @@ export function HallTodayPage({ summary, error, barangayName, centers, onOpen }:
   const tasks: { key: string; title: string; detail?: string; action: string; menu: MenuKey; now: boolean }[] = []
   if (summary?.waiting) tasks.push({ key: 'sos', title: `Answer ${summary.waiting} SOS`, detail: 'Press "Help is on the way" or send a team.', action: 'Open', menu: 'dispatch', now: true })
   if (summary?.onTheWay) tasks.push({ key: 'otw', title: `${summary.onTheWay} rescues in progress`, detail: 'Mark them Rescued and check them in at a center.', action: 'Open', menu: 'dispatch', now: false })
-  if (summary?.rescuersWaiting) tasks.push({ key: 'phones', title: `${summary.rescuersWaiting} rescuer phone${summary.rescuersWaiting === 1 ? '' : 's'} asking to connect`, detail: 'Allow them on the hub screen (localhost:8787).', action: 'Map', menu: 'geoMap', now: true })
+  // Without the staff PIN the hub tells only how many phones wait, not whose.
+  if (summary?.rescuersWaiting && !summary.rescuerPhones.length) tasks.push({ key: 'phones', title: `${summary.rescuersWaiting} rescuer phone${summary.rescuersWaiting === 1 ? '' : 's'} asking to connect`, detail: 'Allow them on the hub screen (localhost:8787).', action: 'Map', menu: 'geoMap', now: true })
 
   return (
     <div className="today-page">
@@ -45,6 +47,8 @@ export function HallTodayPage({ summary, error, barangayName, centers, onOpen }:
         <div><strong>{title}</strong><span>{text}</span></div>
         {!!summary?.waiting && <button type="button" className="danger-button today-status-btn" onClick={() => onOpen('dispatch')}>Open rescue requests</button>}
       </section>
+
+      <HallRescuerRequests phones={summary?.rescuerPhones ?? []} />
 
       <section className="today-nums" aria-label="At a glance">
         <div className="today-num"><strong className={summary?.waiting ? 'is-red' : ''}>{summary?.waiting ?? '–'}</strong><span>SOS waiting</span>

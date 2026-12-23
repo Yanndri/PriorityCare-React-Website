@@ -6,6 +6,7 @@ import { useHallMode } from '../lib/hallModeContext'
 // OpenStreetMap. In Hall mode (no internet) it comes from the hall hub, which
 // saved the barangay's streets at zoom 13 to 17 while it was online; closer
 // zooms stretch the zoom 17 pictures. Outside the saved area the map is blank.
+// [HOW] Map: Leaflet with OpenStreetMap pictures, both free. With no internet the pictures come from the hall laptop.
 export function MapTiles() {
   const hall = useHallMode()
   if (hall.on) {

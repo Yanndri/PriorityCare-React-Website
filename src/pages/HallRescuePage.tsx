@@ -7,11 +7,15 @@ import { hubFetch } from '../lib/hallHub'
 import { hallConstraint } from '../api/hallApi'
 import { useShowOnMap } from '../lib/showOnMap'
 import { HallCheckInPanel } from '../components/HallCheckInPanel'
+import { HallRescuerRequests, type RescuerPhone } from '../components/HallRescuerRequests'
 import { TicketLocationMap } from '../components/TicketLocationMap'
 import './DispatchPage.css'
+import '../components/TodayTasks.css'
 
 type Who = {
   found: boolean
+  /** [HUB-VISITORS] Lives in another barangay (its name is in barangay). The hall has only short details. */
+  visitor?: boolean; barangay?: string | null
   name?: string; contact?: string; sitio?: string | null; address?: string | null; landmark?: string | null
   mobility?: string | null; is_pregnant?: boolean; needs?: string | null
   household?: { name: string | null; members: Array<{ name: string; relationship: string | null; mobility: string | null; needs: string | null }> } | null
@@ -25,12 +29,14 @@ type Report = {
   status: string; result?: string | null; via?: string; relay_uid?: string
   hall?: { status: 'on_the_way' | 'rescued'; text: string; at_ms: number } | null
   team?: Team | null
+  web?: { status: string } | null
   who?: Who
 }
 type HubState = {
   unlocked: boolean
   reports: Report[]
   teams: Array<{ unit_id: number; name: string }>
+  rescuer_devices?: RescuerPhone[]
   resultText?: Record<string, string>
 }
 
@@ -44,8 +50,8 @@ const ago = (ms: number, now: number) => {
 
 // Which group a report sits in, like the online board.
 function groupOf(r: Report): 'waiting' | 'working' | 'done' | 'closed' {
-  if (r.status === 'canceled' || r.result === 'rejected' || r.result === 'not_registered' || r.result === 'canceled' || r.result === 'canceled_here') return 'closed'
-  if (r.hall?.status === 'rescued' || r.team?.status === 'rescued' || r.team?.status === 'brought') return 'done'
+  if (r.status === 'canceled' || r.web?.status === 'cancelled' || r.result === 'rejected' || r.result === 'not_registered' || r.result === 'canceled' || r.result === 'canceled_here') return 'closed'
+  if (r.hall?.status === 'rescued' || r.web?.status === 'resolved' || r.team?.status === 'rescued' || r.team?.status === 'brought') return 'done'
   if (r.hall?.status === 'on_the_way' || r.team?.unit_id != null) return 'working'
   return 'waiting'
 }
@@ -116,8 +122,9 @@ export function HallRescuePage({ onSaved }: { onSaved?: () => void }) {
             {r.via === 'bluetooth' && <span className="dispatch-muted">· by Bluetooth</span>}</span>
           <h4>{title(r)}</h4>
           <span className="dispatch-muted">
+            {r.who?.visitor && <strong>Visitor from {r.who.barangay} · </strong>}
             {r.headcount ? `${r.headcount} people · ` : ''}
-            {r.team?.team ? `${r.team.team} ${TEAM_TEXT[r.team.status] || r.team.status}` : r.hall ? r.hall.text : 'No answer yet'}
+            {r.status === 'canceled' || r.web?.status === 'cancelled' ? 'Canceled' : r.team?.team ? `${r.team.team} ${TEAM_TEXT[r.team.status] || r.team.status}` : r.hall ? r.hall.text : 'No answer yet'}
           </span>
         </button>
       </li>
@@ -135,16 +142,17 @@ export function HallRescuePage({ onSaved }: { onSaved?: () => void }) {
           <span className="dispatch-muted">{new Date(r.received_ms).toLocaleString()} · {ago(r.received_ms, now)}</span>
         </div>
         <h3 style={{ margin: '6px 0' }}>{title(r)}</h3>
-        {!w?.found && <p className="dispatch-muted">This number is not in this barangay's copy of residents, so they may live in another barangay or be visiting. Still help them, and call to check who they are.</p>}
+        {!w?.found && <p className="dispatch-muted">This number is not in the hall's copy of residents, so they may have just registered. Still help them, and call to check who they are.</p>}
         <p className="dispatch-muted">
           {r.contact && <>📞 <a href={`tel:${r.contact}`}>{r.contact}</a> · </>}
           {r.headcount ? `${r.headcount} people` : 'Headcount not given'}
         </p>
         {r.note && <p>“{r.note}”</p>}
+        {w?.visitor && <p><strong>Visitor from {w.barangay}.</strong> <span className="dispatch-muted">The hall keeps only short details of people from other barangays.</span></p>}
         {w?.found && <>
-          <p className="dispatch-muted">
+          {!w.visitor && <p className="dispatch-muted">
             {[w.sitio && `Sitio ${w.sitio}`, w.address, w.landmark && `near ${w.landmark}`].filter(Boolean).join(' · ') || 'No address saved'}
-          </p>
+          </p>}
           <p className="dispatch-muted">
             Mobility: <strong>{hallConstraint(w.mobility)}</strong>
             {w.is_pregnant ? ' · Pregnant' : ''}{w.needs ? ` · Needs: ${w.needs}` : ''}
@@ -226,6 +234,7 @@ export function HallRescuePage({ onSaved }: { onSaved?: () => void }) {
         onClose={() => setCheckingIn(null)}
         onSaved={(msg) => { setCheckingIn(null); setNotice(msg); void load(); onSaved?.() }}
       />}
+      <HallRescuerRequests phones={state?.rescuer_devices ?? []} onDone={() => void load()} />
       {!state && !error && <p className="dispatch-muted">Loading the hall's SOS…</p>}
       {state && (
         <div className="op-split">

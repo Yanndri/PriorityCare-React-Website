@@ -27,6 +27,7 @@ const EMPTY_ROWS_RESULT: { data: AnyRow[]; error: null } = {
 // Row Level Security hides rows outside the caller's barangay, so a blocked
 // change looks like "0 rows changed" rather than an error. Treat that as
 // a permission failure instead of reporting success.
+// [HOW] Row Level Security (RLS) in action: an admin cannot change a resident of another barangay, because the database hides that row.
 function requireChangedRow(
   rows: unknown[] | null,
   action: string,

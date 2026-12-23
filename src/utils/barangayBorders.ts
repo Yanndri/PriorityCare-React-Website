@@ -44,6 +44,7 @@ export const sameName = (a?: string | null, b?: string | null) =>
 
 // Ray casting: count how many edges a line going right from the point crosses.
 // Odd = inside.
+// [HOW] Which barangay is this pin in? Point-in-polygon (ray casting) against the barangay borders.
 function insideRing(lat: number, lng: number, ring: Ring): boolean {
   let inside = false
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {

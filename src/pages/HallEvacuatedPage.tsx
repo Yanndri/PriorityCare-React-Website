@@ -12,8 +12,9 @@ type HubResident = {
   uid: string; name: string | null; contact: string | null; sitio: string | null; address: string | null
   mobility: string | null; household: { name: string | null } | null; checkins: Checkin[]
   center: { name: string } | null // [CENTER-FULL] the nearest open center with space for this household
+  visitor?: boolean; barangay?: string | null // [HUB-VISITORS] lives in another barangay
 }
-// Checked in at the hall but not in this barangay's copy (a visitor, or someone from another barangay).
+// Checked in at the hall but not in its copy at all (for example, registered after the last copy).
 type HubOther = { key: string; report_id: string | null; resident_uid: string | null; name: string; contact: string | null; checkins: Checkin[] }
 type Checking = { name: string; residentUid: string | null; reportId: string | null; center?: string }
 
@@ -49,10 +50,12 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
   const shown = useMemo(() => {
     const term = search.trim().toLowerCase()
     return (residents ?? []).filter((r) => {
+      // [HUB-VISITORS] People of other barangays: only once they are checked in, or when staff search for them.
+      if (r.visitor && !r.checkins.length && term.length < 2) return false
       if (filter === 'in' && !r.checkins.length) return false
       if (filter === 'not' && r.checkins.length) return false
       if (!term) return true
-      return [r.name, r.contact, r.sitio, r.address, r.household?.name, r.checkins[0]?.center_name]
+      return [r.name, r.contact, r.barangay, r.sitio, r.address, r.household?.name, r.checkins[0]?.center_name]
         .some((v) => String(v || '').toLowerCase().includes(term))
     })
   }, [residents, search, filter])
@@ -64,7 +67,9 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
   }, [others, search, filter])
 
   const inCenters = [...(residents ?? []), ...others].reduce((n, r) => n + (r.checkins[0]?.headcount || 0), 0)
-  const checkedIn = (residents ?? []).filter((r) => r.checkins.length).length
+  const own = (residents ?? []).filter((r) => !r.visitor)
+  const checkedIn = own.filter((r) => r.checkins.length).length
+  const visitors = (residents ?? []).filter((r) => r.visitor && r.checkins.length).length
 
   return <section className="panel catchment-panel">
     <div className="section-header">
@@ -73,7 +78,7 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
     </div>
     <p className="catchment-muted">
       Hall mode: check-ins done here are saved on the hall hub and sent to the website when the internet is back.
-      {residents && <> {checkedIn} of {residents.length} residents checked in{others.length ? `, plus ${others.length} not in the hall's copy` : ''} · {inCenters} people in centers.</>}
+      {residents && <> {checkedIn} of {own.length} residents checked in{visitors ? `, plus ${visitors} from other barangays` : ''}{others.length ? `, plus ${others.length} not in the hall's copy` : ''} · {inCenters} people in centers.</>}
     </p>
     {error && <p role="alert" className="dashboard-error">{error}</p>}
     {notice && <p role="status" className="catchment-notice">{notice}</p>}
@@ -83,7 +88,7 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
         <button key={key} type="button" className={filter === key ? 'verify-button' : 'secondary-button'} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
     </div>
     <div className="filters">
-      <input type="search" placeholder="Search name, number, sitio or center…" value={search}
+      <input type="search" placeholder="Search name, number, sitio, center or another barangay…" value={search}
         onChange={(e) => setSearch(e.target.value)} aria-label="Search residents" />
     </div>
 
@@ -103,7 +108,7 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
           const c = o.checkins[0]
           return <tr key={`other-${o.key}`}>
             <td><strong>{o.name}</strong><br /><small className="catchment-muted">
-              {['Not in the hall\'s copy (maybe from another barangay)', o.contact].filter(Boolean).join(' · ')}</small></td>
+              {['Not in the hall\'s copy (maybe just registered)', o.contact].filter(Boolean).join(' · ')}</small></td>
             <td>—</td>
             <td>{c.center_name}<br /><small className="catchment-muted">{c.headcount} {c.headcount === 1 ? 'person' : 'people'}</small></td>
             <td>{new Date(c.created_ms).toLocaleString()}<br /><small className="catchment-muted">{UPLOAD_TEXT[c.upload_status] || c.upload_status}</small></td>
@@ -114,7 +119,7 @@ export function HallEvacuatedPage({ onSaved }: { onSaved?: () => void }) {
           const c = r.checkins[0]
           return <tr key={r.uid}>
             <td><strong>{r.name || 'Unnamed'}</strong><br /><small className="catchment-muted">
-              {[r.household?.name, r.sitio && `Sitio ${r.sitio}`, r.contact].filter(Boolean).join(' · ')}</small></td>
+              {[r.visitor && `Visitor from ${r.barangay}`, r.household?.name, r.sitio && `Sitio ${r.sitio}`, r.contact].filter(Boolean).join(' · ')}</small></td>
             <td>{hallConstraint(r.mobility)}</td>
             <td>{c ? <>{c.center_name}<br /><small className="catchment-muted">{c.headcount} {c.headcount === 1 ? 'person' : 'people'}</small></> : '—'}</td>
             <td>{c ? <>{new Date(c.created_ms).toLocaleString()}<br /><small className="catchment-muted">{UPLOAD_TEXT[c.upload_status] || c.upload_status}</small></> : 'Not yet'}</td>

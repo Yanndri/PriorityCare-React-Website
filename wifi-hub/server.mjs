@@ -65,6 +65,7 @@ function writeJson(file, value) {
 }
 let hub = readJson(HUB_FILE, null); // { hub_id, secret, name, barangay_name, paired_at }
 
+// [HOW] Offline database: SQLite, one file on the hall laptop (data/barangay.db). WAL mode, so saved records survive a sudden power cut.
 const db = new DatabaseSync(DB_FILE);
 db.exec(`
   PRAGMA journal_mode = WAL;
@@ -83,7 +84,8 @@ db.exec(`
     data        TEXT NOT NULL                   -- the full record as JSON
   );
   CREATE INDEX IF NOT EXISTS sos_reports_status ON sos_reports(status);
-  -- Offline copy of this barangay's people and places, downloaded from Supabase (hub_snapshot).
+  -- Offline copy of this barangay's people and places, downloaded from Supabase (hub_snapshot), and
+  -- short details of the other barangays' people (hub_visitors) [HUB-VISITORS].
   -- Read only on the laptop: it is replaced as a whole each time a new copy comes down.
   CREATE TABLE IF NOT EXISTS residents (
     uid TEXT PRIMARY KEY, name TEXT, contact TEXT, contact_key TEXT, verified INTEGER,
@@ -181,6 +183,10 @@ function addColumn(table, column, type = 'INTEGER') {
 addColumn('evacuation_centers', 'occupied'); // [CENTER-FULL] people inside, as the website counted them for this copy
 addColumn('evacuation_centers', 'reserved'); // [CENTER-FULL] places the website holds for people on the way
 addColumn('evacuation_centers', 'barangay_name', 'TEXT'); // the copy has every center in the city, not only this barangay's
+// [HUB-VISITORS] The copy also has people, teams and rescuers of the other barangays. Whoever is not from
+// this hub's barangay is a visitor. barangay_id is NULL in a copy made before this (all this barangay's),
+// and 0 for a team or rescuer that belongs to no barangay.
+for (const t of ['residents', 'rescue_teams', 'rescuers']) { addColumn(t, 'barangay_id'); addColumn(t, 'barangay_name', 'TEXT'); }
 addColumn('hall_actions', 'ended_ms');       // [CENTER-FULL] a check-in that is over (everyone there went home)
 
 function saveReports() {
@@ -216,11 +222,15 @@ if (!reports.length && fs.existsSync(OLD_REPORTS_FILE)) {
 
 const getMeta = (key) => db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value ?? null;
 const setMeta = (key, value) => db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value));
+// [HUB-VISITORS] Is this person, team or rescuer from this hub's barangay? OWN is the same question in SQL.
+const isVisitor = (row) => row.barangay_id != null && row.barangay_id !== hub?.barangay_id;
+const OWN = '(barangay_id IS NULL OR barangay_id = ?)';
+const ownId = () => hub?.barangay_id ?? -1;
 // Phone numbers are written many ways (0917..., +63917..., 917...). Compare the last 10 digits.
 const contactKey = (v) => { const d = String(v || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : null; };
 
 function dbInfo() {
-  const count = (sql) => db.prepare(sql).get().n;
+  const count = (sql, ...args) => db.prepare(sql).get(...args).n;
   return {
     file: path.relative(path.join(HERE, '..'), DB_FILE).split(path.sep).join('/'),
     bytes: fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0,
@@ -228,17 +238,18 @@ function dbInfo() {
     tables: {
       sos_reports: count("SELECT COUNT(*) AS n FROM sos_reports WHERE kind = 'sos'"),
       cancels: count("SELECT COUNT(*) AS n FROM sos_reports WHERE kind = 'cancel'"),
-      residents: count('SELECT COUNT(*) AS n FROM residents'),
+      residents: count(`SELECT COUNT(*) AS n FROM residents WHERE ${OWN}`, ownId()),
+      visitors: count(`SELECT COUNT(*) AS n FROM residents WHERE NOT ${OWN}`, ownId()), // people of other barangays [HUB-VISITORS]
       households: count('SELECT COUNT(*) AS n FROM households'),
-      members: count('SELECT COUNT(*) AS n FROM household_members'),
+      members: count('SELECT COUNT(*) AS n FROM household_members WHERE household_id IN (SELECT household_id FROM households)'),
       centers: count('SELECT COUNT(*) AS n FROM evacuation_centers'),
       hall_actions: count('SELECT COUNT(*) AS n FROM hall_actions'),
       hall_pending: count("SELECT COUNT(*) AS n FROM hall_actions WHERE upload_status = 'pending'"),
       hall_failed: count("SELECT COUNT(*) AS n FROM hall_actions WHERE upload_status = 'failed'"),
       team_pending: count("SELECT COUNT(*) AS n FROM team_actions WHERE upload_status = 'pending'"),
       team_failed: count("SELECT COUNT(*) AS n FROM team_actions WHERE upload_status = 'failed'"),
-      teams: count('SELECT COUNT(*) AS n FROM rescue_teams'),
-      rescuers: count('SELECT COUNT(*) AS n FROM rescuers'),
+      teams: count(`SELECT COUNT(*) AS n FROM rescue_teams WHERE ${OWN}`, ownId()),
+      rescuers: count(`SELECT COUNT(*) AS n FROM rescuers WHERE ${OWN}`, ownId()),
     },
     snapshot_ms: Number(getMeta('snapshot_ms')) || null,
     snapshot_stale: !!(Number(getMeta('snapshot_ms')) && Date.now() - Number(getMeta('snapshot_ms')) > STALE_COPY_MS),
@@ -248,7 +259,7 @@ function dbInfo() {
   };
 }
 
-const state = { online: null, lastCheck: null, lastSync: null, lastError: null, syncing: false, downloading: false, snapshotError: null };
+const state = { online: null, lastCheck: null, lastSync: null, lastError: null, syncing: false, downloading: false, moving: false, snapshotError: null };
 
 // ---------- Supabase calls ----------
 async function sb(pathname, { method = 'POST', body, token, timeoutMs = 8000 } = {}) {
@@ -293,6 +304,7 @@ const RESULT_TEXT = {
   canceled: 'SOS canceled on the website',
   canceled_here: 'Canceled before it was uploaded',
   no_active_sos: 'Nothing to cancel (no active SOS)',
+  after_rescue: 'Not used: they were already rescued',
 };
 const CANCEL_REASONS = {
   self_evacuated: 'Household self-evacuated',
@@ -300,40 +312,19 @@ const CANCEL_REASONS = {
   accidental: 'Accidental SOS',
 };
 
+// [HOW] Syncing to the website: checks for internet every 10 s and uploads the saved SOS, oldest first. Each has its own id, so nothing is counted twice.
 async function syncNow() {
-  if (state.syncing) return;
+  if (state.syncing || state.moving === 'saving') return; // [HUB-MOVE] nothing goes up while the barangay changes
   state.syncing = true;
   try {
     if (!(await checkOnline()) || !hub) return;
-    // Oldest first: a cancel pressed before a new SOS must reach the website before that SOS.
-    const queue = reports.filter((r) => r.status === 'queued').sort((a, b) => a.received_ms - b.received_ms);
-    for (let i = 0; i < queue.length; i += 20) {
-      const batch = queue.slice(i, i + 20);
-      const out = await sb('/rest/v1/rpc/hub_sync', {
-        body: {
-          p_hub_id: hub.hub_id,
-          p_key: hub.secret,
-          p_reports: batch.map((r) => (r.kind === 'cancel'
-            ? { kind: 'cancel', id: r.id, uid: r.uid, contact: r.contact, reason: r.reason_code,
-                alert_id: r.alert_id_known, sos_id: r.sos_id, phone_ms: r.phone_ms, received_ms: r.received_ms }
-            : { id: r.id, uid: r.uid, contact: r.contact, type: r.type, note: r.note,
-                lat: r.lat, lng: r.lng, headcount: r.headcount, with_members: r.with_members,
-                phone_ms: r.phone_ms, received_ms: r.received_ms })),
-        },
-      });
-      for (const res of out?.results || []) {
-        const rep = reports.find((r) => r.id === res.id);
-        if (!rep || res.result === 'retry') continue;
-        rep.status = ['created', 'already_active', 'canceled', 'no_active_sos'].includes(res.result) ? 'synced' : 'failed';
-        rep.result = res.result;
-        rep.reason = res.reason || null;
-        rep.alert_id = res.alert_id || null;
-        rep.synced_ms = Date.now();
-      }
-      saveReports();
-    }
-    await uploadTeamActions(); // before the hall answers, so a team's Rescued closes its ticket first
-    await uploadHallActions();
+    if (olderRescueWaiting()) await uploadAnswers().catch(() => {}); // never holds up a new SOS
+    let before;
+    do {
+      before = queuedReports().length;
+      await uploadReports(oneSosEach());
+      await uploadAnswers();
+    } while (queuedReports().length > 0 && queuedReports().length < before);
     await checkWebStatus();
     state.lastSync = Date.now();
     state.lastError = null;
@@ -344,6 +335,55 @@ async function syncNow() {
     }
   } finally {
     state.syncing = false;
+  }
+}
+// Oldest first: a cancel pressed before a new SOS must reach the website before that SOS.
+const queuedReports = () => reports.filter((r) => r.status === 'queued').sort((a, b) => a.received_ms - b.received_ms);
+// [HOW] One resident sent two SOS offline: the first goes up with its rescue steps, which closes its ticket. Only then the second goes up, so each gets its own ticket.
+function oneSosEach() {
+  const sent = new Set();
+  const held = new Set();
+  return queuedReports().filter((r) => {
+    if (r.kind !== 'cancel' && sent.has(r.uid)) held.add(r.uid);
+    if (r.kind !== 'cancel') sent.add(r.uid);
+    return !held.has(r.uid);
+  });
+}
+// The same when the first SOS is already on the website and only its rescue is still on this laptop.
+function olderRescueWaiting() {
+  const ids = new Set(db.prepare("SELECT report_id FROM team_actions WHERE upload_status = 'pending' UNION SELECT report_id FROM hall_actions WHERE upload_status = 'pending'")
+    .all().map((a) => a.report_id));
+  return queuedReports().some((r) => r.kind !== 'cancel' && reports.some((o) => o.uid === r.uid && o.status === 'synced' && ids.has(o.id)));
+}
+async function uploadAnswers() {
+  await uploadTeamActions(); // before the hall answers, so a team's Rescued closes its ticket first
+  await uploadHallActions();
+}
+async function uploadReports(queue) {
+  for (let i = 0; i < queue.length; i += 20) {
+    const batch = queue.slice(i, i + 20);
+    const out = await sb('/rest/v1/rpc/hub_sync', {
+      body: {
+        p_hub_id: hub.hub_id,
+        p_key: hub.secret,
+        p_reports: batch.map((r) => (r.kind === 'cancel'
+          ? { kind: 'cancel', id: r.id, uid: r.uid, contact: r.contact, reason: r.reason_code,
+              alert_id: r.alert_id_known, sos_id: r.sos_id, phone_ms: r.phone_ms, received_ms: r.received_ms }
+          : { id: r.id, uid: r.uid, contact: r.contact, type: r.type, note: r.note,
+              lat: r.lat, lng: r.lng, headcount: r.headcount, with_members: r.with_members,
+              phone_ms: r.phone_ms, received_ms: r.received_ms })),
+      },
+    });
+    for (const res of out?.results || []) {
+      const rep = reports.find((r) => r.id === res.id);
+      if (!rep || res.result === 'retry') continue;
+      rep.status = ['created', 'already_active', 'canceled', 'no_active_sos'].includes(res.result) ? 'synced' : 'failed';
+      rep.result = res.result;
+      rep.reason = res.reason || null;
+      rep.alert_id = res.alert_id || null;
+      rep.synced_ms = Date.now();
+    }
+    saveReports();
   }
 }
 
@@ -409,6 +449,7 @@ function uploadId(id) {
 }
 // Updates refused before this fix (only because of their id) are tried again once.
 db.prepare("UPDATE team_actions SET upload_status = 'pending', upload_result = NULL WHERE upload_status = 'failed' AND upload_result LIKE '%uuid%'").run();
+// [HOW] Sync conflict: if the website already changed the ticket, the website wins and the offline step is kept as a note. SQL function: hub_team_sync.
 async function uploadTeamActions() {
   for (const a of db.prepare("SELECT id, report_id FROM team_actions WHERE upload_status = 'pending'").all()) {
     const rep = reports.find((r) => r.id === a.report_id);
@@ -470,8 +511,9 @@ async function checkWebStatus() {
 const webClosed = (r) => ['resolved', 'cancelled'].includes(r.web?.status);
 
 // ---------- Offline copy of the barangay (step 2) ----------
+// [HOW] Offline copy of residents, centers and teams: downloaded every 5 minutes while online. A broken or empty copy never replaces a good one.
 async function downloadSnapshot() {
-  if (state.downloading || !hub) return;
+  if (state.downloading || state.moving || !hub) return;
   state.downloading = true;
   try {
     if (!(await checkOnline())) return;
@@ -481,25 +523,44 @@ async function downloadSnapshot() {
     if (!snap || !Array.isArray(snap.residents) || !Array.isArray(snap.centers)) {
       throw new Error('the website sent an incomplete copy, so the old copy was kept');
     }
-    const had = db.prepare('SELECT COUNT(*) AS n FROM residents').get().n;
+    // [HUB-MOVE] The website says which barangay this hub serves. If this laptop missed that (it was switched
+    // off in the middle of a move), it catches up here.
+    if (snap.barangay_id && snap.barangay_id !== hub.barangay_id) useBarangay(snap.barangay_id, snap.barangay_name);
+    const had = db.prepare(`SELECT COUNT(*) AS n FROM residents WHERE ${OWN}`).get(ownId()).n;
     if (had > 0 && snap.residents.length === 0) {
       throw new Error(`the new copy had no residents (this laptop has ${had}), so the old copy was kept`);
     }
+    // [HUB-VISITORS] Short details of everyone else, so a visitor's SOS has a name here too. If only this part
+    // fails, the last list of visitors is kept. 404 = the website does not have hub_visitors yet.
+    let others = null; let othersError = null;
+    try {
+      others = await sb('/rest/v1/rpc/hub_visitors', { body: { p_hub_id: hub.hub_id, p_key: hub.secret }, timeoutMs: 20000 });
+      if (!Array.isArray(others?.residents)) others = null;
+    } catch (e) { if (e.status !== 404) othersError = e.message; }
     const b = (v) => (v === null || v === undefined ? null : v ? 1 : 0);
     const n = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
     db.exec('BEGIN');
     try {
-      db.exec('DELETE FROM residents; DELETE FROM households; DELETE FROM household_members; DELETE FROM evacuation_centers;');
-      const r = db.prepare('INSERT INTO residents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-      for (const x of snap.residents || []) {
+      if (others) db.exec('DELETE FROM residents; DELETE FROM household_members;');
+      else {
+        db.prepare(`DELETE FROM residents WHERE ${OWN}`).run(ownId());
+        db.exec('DELETE FROM household_members WHERE household_id IN (SELECT household_id FROM households)');
+      }
+      db.exec('DELETE FROM households; DELETE FROM evacuation_centers;');
+      const own = { barangay_id: hub.barangay_id, barangay_name: hub.barangay_name };
+      const r = db.prepare(`INSERT OR REPLACE INTO residents (uid, name, contact, contact_key, verified, sex, birthdate, mobility, sitio,
+        address, landmark, is_pregnant, needs, household_id, lat, lng, emerg_name, emerg_no, barangay_id, barangay_name)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      // This barangay last: if someone moved here between the two answers, their full record is the one that stays.
+      for (const x of [...(others?.residents || []), ...snap.residents.map((p) => ({ ...p, ...own }))]) {
         r.run(x.uid, x.name || null, x.contact || null, contactKey(x.contact), b(x.verified), x.sex || null, x.birthdate || null,
           x.mobility || null, x.sitio || null, x.address || null, x.landmark || null, b(x.is_pregnant), x.needs || null,
-          x.household_id || null, n(x.lat), n(x.lng), x.emerg_name || null, x.emerg_no || null);
+          x.household_id || null, n(x.lat), n(x.lng), x.emerg_name || null, x.emerg_no || null, x.barangay_id ?? 0, x.barangay_name || null);
       }
       const h = db.prepare('INSERT INTO households VALUES (?,?,?,?,?,?)');
       for (const x of snap.households || []) h.run(x.household_id, x.name || null, x.head_uid || null, x.sitio || null, x.house_type || null, x.floor_level || null);
-      const m = db.prepare('INSERT INTO household_members VALUES (?,?,?,?,?,?,?,?,?,?)');
-      for (const x of snap.members || []) {
+      const m = db.prepare('INSERT OR REPLACE INTO household_members VALUES (?,?,?,?,?,?,?,?,?,?)');
+      for (const x of [...(others?.members || []), ...(snap.members || [])]) {
         m.run(x.member_id, x.household_id, x.name || null, x.relationship || null, x.sex || null, x.birthdate || null,
           x.age_group || null, b(x.is_pregnant), x.mobility || null, x.needs || null);
       }
@@ -512,11 +573,17 @@ async function downloadSnapshot() {
       setMeta('centers_counted_ms', snap.centers.some((x) => x.occupied != null) ? asked : 0);
       endOldCheckins(asked);
       if (Array.isArray(snap.rescuers)) { // older hub_snapshot versions have no rescuers: keep what we had
-        db.exec('DELETE FROM rescue_teams; DELETE FROM rescuers;');
-        const t = db.prepare('INSERT INTO rescue_teams VALUES (?,?,?,?)');
-        for (const x of snap.teams || []) t.run(n(x.unit_id), x.name || null, JSON.stringify(x.capabilities || []), b(x.active));
-        const rr = db.prepare('INSERT INTO rescuers VALUES (?,?,?,?,?)');
-        for (const x of snap.rescuers) rr.run(x.uid, x.name || null, x.contact || null, x.email || null, n(x.unit_id));
+        for (const t of ['rescue_teams', 'rescuers']) {
+          if (others) db.exec(`DELETE FROM ${t}`); else db.prepare(`DELETE FROM ${t} WHERE ${OWN}`).run(ownId());
+        }
+        const t = db.prepare('INSERT OR REPLACE INTO rescue_teams (unit_id, name, capabilities, active, barangay_id, barangay_name) VALUES (?,?,?,?,?,?)');
+        for (const x of [...(others?.teams || []), ...(snap.teams || []).map((p) => ({ ...p, ...own }))]) {
+          t.run(n(x.unit_id), x.name || null, JSON.stringify(x.capabilities || []), b(x.active), x.barangay_id ?? 0, x.barangay_name || null);
+        }
+        const rr = db.prepare('INSERT OR REPLACE INTO rescuers (uid, name, contact, email, unit_id, barangay_id, barangay_name) VALUES (?,?,?,?,?,?,?)');
+        for (const x of [...(others?.rescuers || []), ...snap.rescuers.map((p) => ({ ...p, ...own }))]) {
+          rr.run(x.uid, x.name || null, x.contact || null, x.email || null, n(x.unit_id), x.barangay_id ?? 0, x.barangay_name || null);
+        }
       }
       setMeta('snapshot_ms', Date.now());
       setMeta('snapshot_barangay', snap.barangay_name || '');
@@ -525,14 +592,63 @@ async function downloadSnapshot() {
       db.exec('ROLLBACK');
       throw e;
     }
-    state.snapshotError = null;
+    state.snapshotError = othersError ? `Copied this barangay, but not the visitors from other barangays (${othersError}). The last list of visitors was kept.` : null;
     if (!Number(getMeta('tiles_count'))) setTimeout(() => saveMapTiles().catch(() => {}), 1000); // the street map, once
-    console.log(`[COPY] ${snap.residents?.length || 0} residents, ${snap.households?.length || 0} households, ${snap.centers?.length || 0} evacuation centers, ${snap.rescuers?.length ?? 0} rescuers saved offline.`);
+    console.log(`[COPY] ${snap.residents?.length || 0} residents, ${snap.households?.length || 0} households, ${snap.centers?.length || 0} evacuation centers, ${snap.rescuers?.length ?? 0} rescuers saved offline${others ? `, and ${others.residents.length} residents of other barangays` : ''}.`);
   } catch (e) {
     state.snapshotError = `Could not copy the residents list: ${e.message}`;
   } finally {
     state.downloading = false;
   }
+}
+
+// ---------- [HUB-MOVE] This hub serves another barangay from now on ----------
+// Nothing is erased: who is a visitor is worked out from this one setting (isVisitor above).
+function useBarangay(barangayId, barangayName) {
+  for (const t of ['residents', 'rescue_teams', 'rescuers']) { // an old copy with no barangay on it: it was the last one's
+    db.prepare(`UPDATE ${t} SET barangay_id = ?, barangay_name = ? WHERE barangay_id IS NULL`).run(ownId(), hub.barangay_name || null);
+  }
+  hub = { ...hub, barangay_id: Number(barangayId), barangay_name: barangayName || null };
+  writeJson(HUB_FILE, hub);
+  sessions.clear(); // browsers unlocked for the old barangay must type the PIN again (rescuer phones stay)
+  setMeta('tiles_count', 0); // the street map is saved again for the new area (the old pieces stay)
+  db.prepare("DELETE FROM meta WHERE key = 'tiles_area'").run();
+  console.log(`[MOVE] This hub now serves Barangay ${hub.barangay_name}.`);
+}
+const waitingToUpload = () => reports.filter((r) => r.status === 'queued').length
+  + db.prepare("SELECT (SELECT COUNT(*) FROM hall_actions WHERE upload_status = 'pending') + (SELECT COUNT(*) FROM team_actions WHERE upload_status = 'pending') AS n").get().n;
+// The "Move this hub" card on the admin website (src/components/HubMoveCard.tsx) calls this. It needs:
+//   1. the staff PIN of this laptop, 2. internet, 3. an admin of the NEW barangay, signed in on the website
+//   (hub_move in the database checks that), and 4. nothing left to upload, because an SOS still waiting here
+//   would be filed under the new barangay.
+async function moveHub({ access_token, barangay_id, pin }) {
+  if (!hub) throw bad(400, 'Pair the hub first.');
+  if (!hub.pin_hash) throw bad(400, 'Set a staff PIN on the hub screen (localhost:8787) first.');
+  if (!access_token) throw bad(400, 'Sign in to the website first.');
+  if (state.moving) throw bad(409, 'The hub is already moving. Wait a moment.');
+  checkPin(String(pin || ''));
+  if (Number(barangay_id) === hub.barangay_id) throw bad(400, `This hub already serves ${hub.barangay_name || 'that barangay'}.`);
+  state.moving = 'uploading';
+  try {
+    if (!(await checkOnline())) throw bad(503, 'Moving the hub needs internet on this laptop. Nothing was changed.');
+    for (let i = 0; i < 200 && (state.syncing || state.downloading); i++) await new Promise((ok) => setTimeout(ok, 100)); // let a running one finish
+    await syncNow();
+    const left = waitingToUpload();
+    if (left) throw bad(409, `${left} ${left === 1 ? 'thing is' : 'things are'} still waiting to upload, so the hub was not moved. ${state.lastError ? `The website said: ${state.lastError}` : 'Try again in a moment.'}`);
+    state.moving = 'saving';
+    let out;
+    try { out = await sb('/rest/v1/rpc/hub_move', { token: String(access_token), body: { p_hub_id: hub.hub_id, p_key: hub.secret, p_barangay_id: Number(barangay_id) } }); }
+    catch (e) {
+      if (!e.status) throw bad(503, 'The internet dropped, so the move was not confirmed. Wait a moment and look again.');
+      throw bad(e.status === 404 ? 409 : 403, /administrator/i.test(e.message) ? 'Your account is not an admin of that barangay.'
+        : e.status === 404 ? 'The website does not know how to move a hub yet (20261224_02 is missing).' : e.message);
+    }
+    useBarangay(out.barangay_id, out.barangay_name);
+  } finally { state.moving = false; }
+  const before = Number(getMeta('snapshot_ms')) || 0;
+  await downloadSnapshot();
+  return { barangay_id: hub.barangay_id, barangay_name: hub.barangay_name, copied: (Number(getMeta('snapshot_ms')) || 0) > before,
+    residents: dbInfo().tables.residents, token: newSession() }; // whoever moved it stays unlocked
 }
 
 // [CENTER-FULL] When the website counts nobody in a center any more (everyone went home), the hall's old
@@ -579,6 +695,7 @@ function centersNow() {
   });
 }
 // The nearest open center with room for the whole group. If a nearer one was passed over, say why.
+// [HOW] Nearest center with room, offline: closed and full centers are skipped, and the screen says why a nearer one was passed over. If all are full, the nearest one shows as FULL.
 function nearestCenter(lat, lng, people, centers) {
   if (lat == null || lng == null) return null;
   let nearest = null; let withRoom = null; let fits = null;
@@ -621,6 +738,7 @@ function lookupResident(rep, centers = centersNow()) {
   const household = householdOf(res.household_id);
   return {
     found: true,
+    visitor: isVisitor(res), barangay: res.barangay_name || hub?.barangay_name || null, // [HUB-VISITORS]
     name: res.name, contact: res.contact, verified: !!res.verified, sitio: res.sitio, address: res.address, landmark: res.landmark,
     mobility: res.mobility, is_pregnant: !!res.is_pregnant, needs: res.needs, emerg_name: res.emerg_name, emerg_no: res.emerg_no,
     household,
@@ -634,6 +752,7 @@ function lookupResident(rep, centers = centersNow()) {
 // token for one shift; resident details are only served with that token.
 const sessions = new Map(); // token -> expires_ms
 const pinGuard = { fails: 0, until: 0 };
+// [HOW] Staff PIN: only a salted hash (scrypt) is saved, never the PIN. 5 wrong tries = wait 30 seconds. An unlock lasts 8 hours.
 const hashPin = (pin, salt) => crypto.scryptSync(String(pin), salt, 32).toString('hex');
 function checkPin(pin) {
   if (Date.now() < pinGuard.until) {
@@ -681,19 +800,28 @@ function unlocked(req) {
   if (exp < Date.now()) { sessions.delete(token); return false; }
   return true;
 }
-function residentsList(q, limit = 200) {
-  const term = `%${String(q || '').trim().toLowerCase()}%`;
-  const rows = db.prepare(`SELECT uid, name, contact, verified, sitio, address, landmark, mobility, is_pregnant, needs, household_id, lat, lng
-    FROM residents WHERE lower(coalesce(name,'')) LIKE ? OR coalesce(contact,'') LIKE ? OR lower(coalesce(sitio,'')) LIKE ? OR lower(coalesce(address,'')) LIKE ?
-    ORDER BY name LIMIT ?`).all(term, term, term, term, limit);
+// [HUB-VISITORS] With nothing typed: this barangay, plus visitors who are checked in. Typing something, or
+// everyone = true, also finds people of other barangays. This barangay always comes first.
+function residentsList(q, limit = 200, everyone = false) {
+  const typed = String(q || '').trim().toLowerCase();
+  const term = `%${typed}%`;
+  const rows = db.prepare(`SELECT uid, name, contact, verified, sitio, address, landmark, mobility, is_pregnant, needs, household_id, lat, lng, barangay_id, barangay_name
+    FROM residents WHERE (lower(coalesce(name,'')) LIKE ? OR coalesce(contact,'') LIKE ? OR lower(coalesce(sitio,'')) LIKE ? OR lower(coalesce(address,'')) LIKE ? OR lower(coalesce(barangay_name,'')) LIKE ?)
+      AND (? OR ${OWN} OR uid IN (SELECT resident_uid FROM hall_actions WHERE kind = 'checkin' AND ended_ms IS NULL))
+    ORDER BY ${OWN} DESC, name LIMIT ?`).all(term, term, term, term, term, everyone || typed ? 1 : 0, ownId(), ownId(), limit);
   const centers = centersNow();
-  return rows.map(({ lat, lng, ...r }) => {
+  return rows.map(({ lat, lng, barangay_id, barangay_name, ...r }) => {
     const household = householdOf(r.household_id);
-    return { ...r, verified: !!r.verified, is_pregnant: !!r.is_pregnant, household,
+    return { ...r, visitor: isVisitor({ barangay_id }), barangay: barangay_name || hub?.barangay_name || null, verified: !!r.verified, is_pregnant: !!r.is_pregnant, household,
       center: centerFor(r.uid, lat, lng, householdSize(household), centers) }; // [CENTER-FULL] picked first in the check-in list
   });
 }
 
+// "Ibabao" for someone who lives in another barangay, null for this barangay's own people. [HUB-VISITORS]
+function visitorFrom(uid) {
+  const r = uid && db.prepare('SELECT barangay_id, barangay_name FROM residents WHERE uid = ?').get(uid);
+  return r && isVisitor(r) ? r.barangay_name || 'another barangay' : null;
+}
 // Hall mode on the website: everything the admin dashboard needs to open offline, read from this
 // barangay's offline copy. Read only.
 function hallSnapshot() {
@@ -704,7 +832,8 @@ function hallSnapshot() {
     byHousehold.get(m.household_id).push({ ...m, is_pregnant: !!m.is_pregnant });
   }
   const households = new Map(db.prepare('SELECT * FROM households').all().map((h) => [h.household_id, h]));
-  const residents = db.prepare('SELECT * FROM residents ORDER BY name').all().map(({ contact_key, ...r }) => {
+  // Only this barangay's people: the website's lists, map and counts are about them. [HUB-VISITORS]
+  const residents = db.prepare(`SELECT * FROM residents WHERE ${OWN} ORDER BY name`).all(ownId()).map(({ contact_key, barangay_id, barangay_name, ...r }) => {
     const h = households.get(r.household_id);
     return {
       ...r, verified: !!r.verified, is_pregnant: !!r.is_pregnant,
@@ -715,13 +844,13 @@ function hallSnapshot() {
   return {
     barangay: hub ? { barangay_id: hub.barangay_id, barangay_name: hub.barangay_name } : null,
     copied_at: getMeta('snapshot_ms') ? Number(getMeta('snapshot_ms')) : null,
-    residents, centers: centersNow(), // [CENTER-FULL]
+    residents, centers: centersNow().map((c) => ({ ...c, checkins: c.checkins.map((a) => ({ ...a, from: visitorFrom(a.resident_uid) })) })), // [CENTER-FULL]
   };
 }
 
 // ---------- Rescuer phones: "Connect to hall" (rescuers offline, step 2) ----------
-// A signed-in rescuer's app asks to connect. Their account must be on this barangay's copied
-// rescuer list, and the hall staff must press Allow on this laptop. The phone then keeps a
+// A signed-in rescuer's app asks to connect. Their account must be on the copied rescuer list (any
+// barangay, so a team that comes to help can connect too [HUB-VISITORS]), and the hall staff must press Allow on this laptop. The phone then keeps a
 // token that works for one 12-hour shift; staff can remove it at any time.
 const sha256 = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -732,12 +861,13 @@ function teamOf(unitId) {
   try { capabilities = JSON.parse(t.capabilities || '[]'); } catch { /* keep empty */ }
   return { ...t, capabilities, active: !!t.active };
 }
+// [HOW] Can a stranger on the hall WiFi pretend to be a rescuer? No: the account must be on the hall's list and staff must press Allow. It lasts 12 hours.
 function connectRescuer({ uid, device }, ip) {
   if (!UUID_RE.test(String(uid || ''))) throw Object.assign(new Error('Sign in to the app as a rescuer first.'), { status: 400 });
   const r = db.prepare('SELECT * FROM rescuers WHERE uid = ?').get(String(uid).toLowerCase())
     || db.prepare('SELECT * FROM rescuers WHERE lower(uid) = lower(?)').get(String(uid));
   if (!r) {
-    throw Object.assign(new Error("Your account is not on this barangay's rescuer list. Ask the hall to press Download now while the laptop has internet."), { status: 403 });
+    throw Object.assign(new Error("Your account is not on the hall's rescuer list. Ask the hall to press Download now while the laptop has internet."), { status: 403 });
   }
   const team = teamOf(r.unit_id);
   const token = crypto.randomBytes(32).toString('hex');
@@ -757,7 +887,9 @@ function connectRescuer({ uid, device }, ip) {
 }
 function deviceView(d) {
   const expired = d.status === 'allowed' && d.expires_ms && d.expires_ms < Date.now();
+  const from = db.prepare('SELECT barangay_id, barangay_name FROM rescuers WHERE uid = ?').get(d.uid);
   return { id: d.id, status: expired ? 'expired' : d.status, name: d.name, team: d.team_name, unit_id: d.unit_id,
+    from: from && isVisitor(from) ? from.barangay_name || 'another barangay' : null, // [HUB-VISITORS]
     device: d.device, requested_ms: d.requested_ms, decided_ms: d.decided_ms, expires_ms: d.expires_ms, last_seen_ms: d.last_seen_ms };
 }
 // The phone's record from its X-Rescuer-Token header (any status), or null.
@@ -783,6 +915,8 @@ function decideDevice({ id, action }) {
   if (action === 'allow') {
     if (d.status !== 'pending') throw Object.assign(new Error('Only a waiting request can be allowed.'), { status: 400 });
     db.prepare("UPDATE rescuer_devices SET status = 'allowed', decided_ms = ?, expires_ms = ? WHERE id = ?").run(now, now + RESCUER_SHIFT_MS, d.id);
+    // The same phone connected again: its earlier line leaves the list, so each phone is shown once.
+    db.prepare("UPDATE rescuer_devices SET status = 'replaced', decided_ms = ? WHERE uid = ? AND device IS ? AND status = 'allowed' AND id <> ?").run(now, d.uid, d.device, d.id);
   } else if (action === 'deny' || action === 'remove') {
     db.prepare('UPDATE rescuer_devices SET status = ?, decided_ms = ? WHERE id = ?').run(action === 'deny' ? 'denied' : 'removed', now, d.id);
   } else throw Object.assign(new Error('Unknown action.'), { status: 400 });
@@ -903,6 +1037,14 @@ function teamState(reportId) {
     : null;
   return { ...st, position: pos || null };
 }
+// This SOS is finished: the hall or a team marked them rescued (or brought them to a center).
+const rescueDone = (reportId) => latestStatus(reportId)?.status === 'rescued' || ['rescued', 'brought'].includes(teamState(reportId)?.status);
+// The resident canceled this SOS. Still only on this laptop: it is never uploaded. Already on the website: it
+// closes here at once, and the cancel itself is uploaded to close it there too.
+function cancelHere(rep, reason) {
+  if (rep.status === 'queued') Object.assign(rep, { status: 'canceled', result: 'canceled_here', reason: CANCEL_REASONS[reason], synced_ms: Date.now() });
+  else rep.web = { ...rep.web, status: 'cancelled', by_resident: CANCEL_REASONS[reason] };
+}
 function addTeamAction(a) {
   const now = Date.now();
   const row = { ...a, id: a.id || crypto.randomUUID(), received_ms: now, created_ms: Math.min(Number(a.created_ms) || now, now) };
@@ -926,6 +1068,7 @@ function openSos(reportId) {
 }
 const teamRow = (unitId) => db.prepare('SELECT unit_id, name FROM rescue_teams WHERE unit_id = ?').get(unitId);
 // A rescuer takes an SOS for their team. The first claim wins.
+// [HOW] Two teams take the same SOS (race condition): the laptop gives it to the first one, the second gets "already took this SOS".
 function claimSos(d, { report_id, id }) {
   if (id && db.prepare('SELECT 1 FROM team_actions WHERE id = ?').get(String(id))) return teamState(report_id); // resent
   if (d.unit_id == null) throw bad(400, 'You are not in a rescue team, so you cannot claim. Ask the MDRRMO to add you to a team.');
@@ -1001,7 +1144,10 @@ function savePosition(d, { lat, lng, accuracy }) {
 }
 // For the hall map: each team's newest position from the last 2 hours.
 const teamPositions = () => db.prepare('SELECT * FROM team_positions WHERE at_ms > ? ORDER BY at_ms DESC').all(Date.now() - 2 * 3600_000);
-const teamsList = () => db.prepare('SELECT unit_id, name, active FROM rescue_teams ORDER BY name').all().filter((t) => t.active !== 0);
+// Teams the hall can send: its own, plus another barangay's team while one of its phones is allowed here. [HUB-VISITORS]
+const teamsList = () => db.prepare(`SELECT unit_id, name, active FROM rescue_teams WHERE ${OWN}
+    OR unit_id IN (SELECT unit_id FROM rescuer_devices WHERE status = 'allowed' AND expires_ms > ?) ORDER BY ${OWN} DESC, name`)
+  .all(ownId(), Date.now(), ownId()).filter((t) => t.active !== 0);
 const myClaims = (unitId) => (unitId == null ? 0 : rescuerSosList(unitId).filter((s) => s.mine).length);
 
 // ---------- The barangay's street map for offline use (step 8) ----------
@@ -1011,7 +1157,7 @@ const lon2tile = (lon, z) => Math.floor(((lon + 180) / 360) * 2 ** z);
 const lat2tile = (lat, z) => Math.floor(((1 - Math.log(Math.tan((lat * Math.PI) / 180) + 1 / Math.cos((lat * Math.PI) / 180)) / Math.PI) / 2) * 2 ** z);
 function mapArea() {
   const pts = [
-    ...db.prepare('SELECT lat, lng FROM residents WHERE lat IS NOT NULL AND lng IS NOT NULL').all(),
+    ...db.prepare(`SELECT lat, lng FROM residents WHERE lat IS NOT NULL AND lng IS NOT NULL AND ${OWN}`).all(ownId()),
     ...db.prepare('SELECT lat, lng FROM evacuation_centers WHERE lat IS NOT NULL AND lng IS NOT NULL AND barangay_id = ?').all(hub?.barangay_id ?? -1),
     ...reports.filter((r) => r.lat != null && r.kind !== 'cancel').map((r) => ({ lat: r.lat, lng: r.lng })),
   ].filter((p) => Math.abs(p.lat) > 0.01 && Math.abs(p.lng) > 0.01);
@@ -1064,8 +1210,8 @@ async function saveMapTiles() {
   }
 }
 
-// Check-ins of people who are not in this barangay's copy (a visitor, or a resident of another barangay
-// who sent an SOS here), newest check-in per person, so Who has evacuated can still list them.
+// Check-ins of people who are not in the hall's copy at all (someone who registered after the last copy
+// and sent an SOS here), newest check-in per person, so Who has evacuated can still list them.
 function othersCheckedIn() {
   const rows = db.prepare(`SELECT report_id, resident_uid, resident_name, center_name, headcount, created_ms, upload_status, upload_result
     FROM hall_actions WHERE kind = 'checkin' AND ended_ms IS NULL AND (resident_uid IS NULL OR resident_uid NOT IN (SELECT uid FROM residents))
@@ -1111,6 +1257,7 @@ function readBody(req, limit = 32 * 1024) {
     req.on('error', reject);
   });
 }
+// [HOW] Who can use the hall screen? Only the laptop itself (localhost). Phones on the WiFi can only send an SOS or work as an allowed rescuer.
 const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat()
@@ -1118,6 +1265,7 @@ function lanAddresses() {
 }
 
 // ---------- SOS from a phone ----------
+// [HOW] Input checking: every SOS is checked and cut to size before saving. SQL uses "?" placeholders, so typed text cannot run as SQL (SQL injection).
 function cleanReport(b) {
   const errors = [];
   const id = String(b.id || '');
@@ -1216,6 +1364,7 @@ async function listBarangays({ email, password }) {
 }
 
 // ---------- Routes ----------
+// [HOW] The hall laptop's own small web server (plain Node.js, no packages). Phones and the hall screen use the /api/... addresses below.
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://hub');
   try {
@@ -1251,10 +1400,10 @@ const server = http.createServer(async (req, res) => {
       // [BLE-CANCEL] The resident already cancelled it over Bluetooth: never show or upload it.
       if (reports.some((r) => r.kind === 'cancel' && r.sos_id === id)) return send(res, 200, { ok: true, id, status: 'canceled' });
       const person = db.prepare('SELECT * FROM residents WHERE lower(uid) = lower(?)').get(sos.uid);
-      if (!person) return send(res, 404, { ok: false, error: 'This SOS is from someone who is not in this barangay\'s resident list.' });
+      if (!person) return send(res, 404, { ok: false, error: 'This SOS is from someone who is not in the hall\'s copy of residents.' });
       const relayer = /^[0-9a-f-]{36}$/i.test(String(b.relay_uid || '')) ? String(b.relay_uid) : null;
       const { errors, report } = cleanReport({
-        id, uid: person.uid, contact: person.contact, name: person.name, barangay: hub?.barangay_name || '',
+        id, uid: person.uid, contact: person.contact, name: person.name, barangay: person.barangay_name || hub?.barangay_name || '', // may be a visitor [HUB-VISITORS]
         type: sos.type, lat: sos.lat, lng: sos.lng, headcount: sos.headcount,
         note: sos.hops ? `Via Bluetooth relay (${sos.hops} phone${sos.hops === 1 ? '' : 's'})` : 'Via Bluetooth (the resident\'s own phone reached the hall later)',
         phone_ms: Date.now() - sos.age_min * 60000,
@@ -1283,11 +1432,11 @@ const server = http.createServer(async (req, res) => {
       const rep = { kind: 'cancel', id: cid, uid: sos?.uid || null, contact: sos?.contact || null, name: sos?.name || null,
         barangay: sos?.barangay || hub?.barangay_name || '', reason_code: c.reason, sos_id: sosId, phone_ms: c.at_ms,
         received_ms: Date.now(), status: 'queued', from_ip: req.socket.remoteAddress, via: 'bluetooth' };
-      if (sos && sos.status === 'queued') {
-        sos.status = 'canceled'; sos.result = 'canceled_here'; sos.reason = CANCEL_REASONS[c.reason]; sos.synced_ms = Date.now();
-      }
+      const over = sos && rescueDone(sos.id); // a finished rescue is never erased
       // Only an SOS already on the website needs the cancel uploaded.
-      if (!sos || sos.status !== 'synced') Object.assign(rep, { status: 'synced', result: 'canceled_here', synced_ms: Date.now() });
+      if (over) Object.assign(rep, { status: 'synced', result: 'after_rescue', synced_ms: Date.now() });
+      else if (!sos || sos.status !== 'synced') Object.assign(rep, { status: 'synced', result: 'canceled_here', synced_ms: Date.now() });
+      if (sos && !over && ['queued', 'synced'].includes(sos.status)) cancelHere(sos, c.reason);
       reports.unshift(rep);
       saveReports();
       console.log(`[CANCEL] ${rep.name || 'Bluetooth SOS'} ${sosId} over Bluetooth: ${CANCEL_REASONS[c.reason]}`);
@@ -1309,18 +1458,20 @@ const server = http.createServer(async (req, res) => {
       const rep = { kind: 'cancel', id: report.id, uid: report.uid, contact: report.contact, name: report.name,
         barangay: report.barangay, reason_code: reasonCode, sos_id: sosId, alert_id_known: alertId,
         phone_ms: report.phone_ms, received_ms: Date.now(), status: 'queued', from_ip: req.socket.remoteAddress };
-      // The SOS it cancels is still waiting on this laptop: never upload it.
-      const waiting = sosId && reports.find((r) => r.id === sosId && r.kind !== 'cancel' && r.status === 'queued' && r.uid === rep.uid);
-      if (waiting) {
-        waiting.status = 'canceled'; waiting.result = 'canceled_here'; waiting.reason = CANCEL_REASONS[reasonCode];
-        waiting.synced_ms = Date.now();
-        Object.assign(rep, { status: 'synced', result: 'canceled_here', synced_ms: Date.now() });
-      }
+      // [HOW] Cancel SOS over the hall WiFi: it cancels every SOS of that resident that is still open here. A finished rescue is never erased.
+      const mine = reports.filter((r) => r.kind !== 'cancel' && r.uid === rep.uid && ['queued', 'synced'].includes(r.status)); // newest first
+      const open = mine.filter((r) => !rescueDone(r.id) && !webClosed(r));
+      const uploaded = open.find((r) => r.status === 'synced');
+      const over = !open.length && mine.some((r) => rescueDone(r.id) && (r.id === sosId || (alertId && r.alert_id === alertId)));
+      if (over) Object.assign(rep, { status: 'synced', result: 'after_rescue', synced_ms: Date.now() });
+      else if (open.length && !uploaded && !alertId) Object.assign(rep, { status: 'synced', result: 'canceled_here', synced_ms: Date.now() });
+      if (open.length) rep.sos_id = (uploaded || open[0]).id; // the one the website must close, whatever the phone named
+      for (const r of open) cancelHere(r, reasonCode);
       reports.unshift(rep);
       saveReports();
-      console.log(`[CANCEL] ${rep.name || rep.contact}: ${CANCEL_REASONS[reasonCode]}`);
-      if (!waiting) setTimeout(syncNow, 100);
-      return send(res, 200, { ok: true, id: rep.id, status: rep.status });
+      console.log(`[CANCEL] ${rep.name || rep.contact}: ${over ? RESULT_TEXT.after_rescue : CANCEL_REASONS[reasonCode]}`);
+      if (rep.status === 'queued') setTimeout(syncNow, 100);
+      return send(res, 200, { ok: true, id: rep.id, status: rep.status, already_rescued: over });
     }
 
     // A phone asks whether its SOS has reached Supabase yet.
@@ -1479,7 +1630,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/residents') {
       if (!unlocked(req)) return send(res, 401, { ok: false, error: 'Enter the staff PIN to see residents.' });
-      return send(res, 200, { ok: true, residents: residentsList(url.searchParams.get('q'), url.searchParams.get('all') === '1' ? 20000 : 200).map((r) => ({ ...r, checkins: checkinsForResident(r.uid) })),
+      return send(res, 200, { ok: true, residents: residentsList(url.searchParams.get('q'), url.searchParams.get('all') === '1' ? 20000 : 200, url.searchParams.get('all') === '1').map((r) => ({ ...r, checkins: checkinsForResident(r.uid) })),
         others: othersCheckedIn() });
     }
     if (req.method === 'POST' && (url.pathname === '/api/hall-status' || url.pathname === '/api/checkin')) {
@@ -1515,6 +1666,10 @@ const server = http.createServer(async (req, res) => {
       setTimeout(syncNow, 100);
       setTimeout(downloadSnapshot, 500);
       return send(res, 200, { ok: true, hub_id: paired.hub_id, barangay_name: paired.barangay_name });
+    }
+    // [HUB-MOVE] From the "Move this hub" card on the admin website, on this laptop only.
+    if (req.method === 'POST' && url.pathname === '/api/move') {
+      return send(res, 200, { ok: true, ...(await moveHub(await readBody(req))) });
     }
     if (req.method === 'POST' && url.pathname === '/api/clear-synced') {
       reports = reports.filter((r) => r.status === 'queued');

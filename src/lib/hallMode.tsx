@@ -82,6 +82,7 @@ async function hubUploadLeft(): Promise<HallUpload> {
   }
 }
 
+// [HOW] Website with no internet (Hall mode): after 10 s without the online database, the website reads from the hall laptop instead. It checks the internet every 5 s.
 export function HallModeProvider({ children }: { children: ReactNode }) {
   const [forced, setForced] = useState(readForced)
   const [cloudReachable, setCloudReachable] = useState(true)

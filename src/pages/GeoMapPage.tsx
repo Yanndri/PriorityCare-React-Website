@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { MapContainer, Marker, Popup, CircleMarker, Tooltip, useMap } from 'react-leaflet'
+import { MapContainer, Marker, Popup, CircleMarker, Tooltip, useMap, useMapEvents } from 'react-leaflet'
 import { MapTiles } from '../components/MapTiles'
 import type { MapPin } from '../lib/showOnMap'
 import * as L from 'leaflet'
@@ -48,6 +48,7 @@ type SosAlert = {
   headcount?: number | null
   note?: string | null
   created_at?: string | null
+  sender?: string | null // Hall mode: who sent it, from the hall hub
 }
 
 const SOS_TYPES: Record<string, { label: string; icon: string }> = {
@@ -118,21 +119,45 @@ async function loadActiveSos(barangayId: number | null): Promise<SosAlert[]> {
 type HubTeamPosition = { rescuer_uid: string; name: string | null; team_name: string | null; lat: number; lng: number; at_ms: number }
 type HubMapState = {
   reports: Array<{ id: string; kind: string; uid?: string; type?: string; lat?: number | null; lng?: number | null; headcount?: number | null
-    note?: string; received_ms: number; status: string; hall?: { status: string } | null; team?: { status: string } | null }>
+    who?: { found: boolean; name?: string | null; visitor?: boolean; barangay?: string | null }
+    note?: string; received_ms: number; status: string; hall?: { status: string } | null; team?: { status: string } | null; web?: { status: string } | null }>
   positions: HubTeamPosition[]
 }
 async function loadHallMap(): Promise<{ sos: SosAlert[]; teams: HubTeamPosition[] }> {
   const s = await hubFetch<HubMapState>('/api/state')
   const open = s.reports.filter((r) => r.kind !== 'cancel' && ['queued', 'synced'].includes(r.status)
-    && r.hall?.status !== 'rescued' && !['rescued', 'brought'].includes(r.team?.status || ''))
+    && r.hall?.status !== 'rescued' && !['resolved', 'cancelled'].includes(r.web?.status || '') && !['rescued', 'brought'].includes(r.team?.status || ''))
   return {
     sos: open.map((r) => ({ alert_id: r.id, resident_uid: r.uid, alert_type: r.type, alert_level: null, latitude: r.lat,
-      longitude: r.lng, headcount: r.headcount, note: r.note || null, created_at: new Date(r.received_ms).toISOString() })),
+      longitude: r.lng, headcount: r.headcount, note: r.note || null, created_at: new Date(r.received_ms).toISOString(),
+      // [HUB-VISITORS] People of other barangays are not in the website's Hall mode list, but the hub knows them.
+      sender: r.who?.found ? `${r.who.name}${r.who.visitor ? ` (visitor from ${r.who.barangay})` : ''}` : null })),
     teams: s.positions,
   }
 }
 
 const teamIcon = L.divIcon({ className: 'map-team-pin', html: '<span>🚑</span>', iconSize: [28, 28], iconAnchor: [14, 14] })
+// The same pin drawn just left of its spot, when a team stands on an SOS pin.
+const teamBesideIcon = L.divIcon({ className: 'map-team-pin', html: '<span>🚑</span>', iconSize: [28, 28], iconAnchor: [50, 14] })
+
+// [HOW] Rescuer and SOS at the same place: the team pin moves to the side of the SOS pin, so both can be seen at any zoom.
+function TeamPins({ teams, sos }: { teams: HubTeamPosition[]; sos: SosAlert[] }) {
+  const map = useMap()
+  const [zoom, setZoom] = useState(() => map.getZoom())
+  useMapEvents({ zoomend: () => setZoom(map.getZoom()) })
+  const spots = sos.map((r) => map.project([Number(r.latitude), Number(r.longitude)], zoom))
+  return teams.map((t) => {
+    const at = map.project([t.lat, t.lng], zoom)
+    const beside = spots.some((s) => s.distanceTo(at) < 34) // the two pins would overlap
+    return (
+      <Marker key={`team-${t.rescuer_uid}`} position={[t.lat, t.lng]} icon={beside ? teamBesideIcon : teamIcon} zIndexOffset={2000}>
+        <Tooltip direction="top" offset={[beside ? -36 : 0, -12]}>
+          {t.team_name || 'Rescue team'}{t.name ? ` (${t.name})` : ''} · {timeAgo(new Date(t.at_ms).toISOString())}
+        </Tooltip>
+      </Marker>
+    )
+  })
+}
 
 export function GeoMapPage({ residents = [], centers = [], focusBarangayId = null, isSuperAdmin = false, assignedBarangayName = null, pin = null }: GeoMapPageProps) {
   const barangayView = useBarangayView(focusBarangayId)
@@ -208,13 +233,7 @@ export function GeoMapPage({ residents = [], centers = [], focusBarangayId = nul
               {heat !== 'off' && <SpatialHeatmapLayer residents={residents} kind={heat} />}
               {show.disasters && !hall.on && <DisasterEventMarkers />}
               {show.hazards && !hall.on && <HazardPinsLayer />}
-              {hall.on && teams.map(t => (
-                <Marker key={`team-${t.rescuer_uid}`} position={[t.lat, t.lng]} icon={teamIcon} zIndexOffset={900}>
-                  <Tooltip direction="top" offset={[0, -12]}>
-                    {t.team_name || 'Rescue team'}{t.name ? ` (${t.name})` : ''} · {timeAgo(new Date(t.at_ms).toISOString())}
-                  </Tooltip>
-                </Marker>
-              ))}
+              {hall.on && <TeamPins teams={teams} sos={show.sos ? sosOnMap : []} />}
               <TriagePinsLayer pins={householdPins.filter(p => levels[p.triage])} />
 
               {show.centers && openCenters.map(center => (
@@ -240,7 +259,7 @@ export function GeoMapPage({ residents = [], centers = [], focusBarangayId = nul
                       <div className="sos-popup-body">
                         <strong className="sos-popup-type"><Icon name={typeInfo.icon} /> {typeInfo.label}</strong>
                         <span className={`sos-popup-level sos-level-${level}`}>{SOS_LEVELS[level] ?? `Level ${level}`} priority</span>
-                        <p><Icon name="user" /> {resident?.name ?? 'Resident outside your loaded barangay'}</p>
+                        <p><Icon name="user" /> {resident?.name ?? request.sender ?? 'Resident outside your loaded barangay'}</p>
                         {request.headcount != null && <p><Icon name="users" /> {request.headcount} {request.headcount === 1 ? 'person' : 'people'} need help</p>}
                         {request.note && <p><Icon name="comment" /> {request.note}</p>}
                         {sent && <p><Icon name="clock" /> Sent {sent}</p>}

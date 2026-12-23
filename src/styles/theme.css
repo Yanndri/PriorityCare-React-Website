@@ -1812,3 +1812,16 @@ textarea {
 
 /* Hall mode: green bar while the hub uploads after the internet is back, and right after */
 .hall-mode-bar.hall-mode-bar-back { background: #bbf7d0; color: #14532d; border-bottom-color: #4ade80; }
+
+/* [HUB-MOVE] Move the WiFi hub on this laptop to another barangay (Today page) */
+.hub-move { margin-bottom: 16px; border-left: 4px solid var(--accent); }
+.hub-move p { margin: 0; }
+.hub-move-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.hub-move-head p { flex: 1 1 320px; }
+.hub-move-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-top: 14px; }
+.hub-move-form label { display: grid; gap: 4px; font-weight: 600; }
+.hub-move-form input, .hub-move-form select { min-height: 44px; min-width: 200px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 16px; }
+.hub-move-form button { min-height: 44px; }
+.hub-move .hub-move-note { flex-basis: 100%; color: var(--muted); }
+.hub-move .hub-move-error { margin-top: 10px; color: var(--danger); font-weight: 600; }
+.hub-move.is-done { border-left-color: var(--ok); }

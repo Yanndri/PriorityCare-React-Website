@@ -17,6 +17,7 @@ export type TicketTimes = {
   to_resolved: number | null
 }
 
+// [HOW] Data mining: response time = minutes from the opened ticket to each step (assigned, on the way, on scene, resolved). SQL function: get_response_times.
 export async function getResponseTimes(eventId: string | null): Promise<TicketTimes[]> {
   const { data, error } = await supabase.rpc('get_response_times', { p_event: eventId })
   if (error) {

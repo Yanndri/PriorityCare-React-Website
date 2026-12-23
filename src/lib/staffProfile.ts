@@ -50,6 +50,7 @@ type ProfileRow = {
 
 // Returns null when nobody is signed in. Throws StaffAccessError when the
 // signed-in account may not use the staff portal.
+// [HOW] Staff roles (RBAC): the role and barangay are read from the database, never from what the browser says.
 export async function fetchStaffProfile(): Promise<StaffProfile | null> {
   // getUser() validates the session with Supabase Auth instead of trusting
   // the locally cached session.
