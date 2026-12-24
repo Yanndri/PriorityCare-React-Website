@@ -116,7 +116,7 @@ export function TodayTasks({ scopeBarangayId, scopeLabel, isSuperAdmin, resident
     return () => { cancelled = true }
   }, [tick])
 
-  const place = scopeBarangayId === null ? 'Cordova' : scopeLabel
+  const place = scopeBarangayId === null ? 'your area' : scopeLabel
   const municipal = isSuperAdmin && scopeBarangayId === null
 
   // ---- Numbers

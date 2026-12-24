@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Circle, CircleMarker, MapContainer, TileLayer, Tooltip, useMap } from 'react-leaflet'
+import { Circle, CircleMarker, MapContainer, Tooltip, useMap } from 'react-leaflet'
+import { MapTiles } from '../components/MapTiles'
 import type { LatLngBoundsExpression } from 'leaflet'
 import type { EvacuationCenter, Resident } from '../types/dashboard'
-import { CORDOVA_MAP_LIMITS } from '../lib/barangayCenters'
+import { COVERAGE_MAP_LIMITS } from '../lib/barangayCenters'
 import { useScopeBarangay } from '../lib/scope'
 import { getEventRegister, type EventRegister } from '../api/disasterEventsApi'
 import { getResponseTimes, type TicketTimes } from '../api/dataMiningApi'
@@ -28,7 +29,7 @@ const tabs = [
 type TabKey = (typeof tabs)[number]['key']
 
 const ZONE_COLORS = ['#dc2626', '#ea580c', '#ca8a04', '#2563eb', '#7c3aed', '#0d9488', '#db2777', '#4b5563']
-const DEFAULT_VIEW: [number, number] = [10.2526, 123.9496] // Cordova
+const DEFAULT_VIEW: [number, number] = [10.2526, 123.9496] // default view
 
 export function DataMiningPage({ residents, centers }: { residents: Resident[]; centers: EvacuationCenter[] }) {
   const [active, setActive] = useState<TabKey>('zones')
@@ -108,8 +109,8 @@ function PriorityZonesPanel({ residents, centers, active }: { residents: Residen
       {!households.length && <p className="mining-description">No ASSISTED or CRITICAL household has a home pin in this scope yet.</p>}
 
       <div className="analytics-map">
-        <MapContainer {...CORDOVA_MAP_LIMITS} center={DEFAULT_VIEW} zoom={14} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
-          <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+        <MapContainer {...COVERAGE_MAP_LIMITS} center={DEFAULT_VIEW} zoom={14} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
+          <MapTiles />
           <FitToData bounds={bounds} active={active} />
           {zones.map((z, i) => (
             <Circle key={z.label} center={[z.lat, z.lng]} radius={z.radiusKm * 1000 + 30}

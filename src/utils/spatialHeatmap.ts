@@ -54,6 +54,7 @@ export function residentPosition(r: Resident): [number, number] | null {
 
 export type VulnerabilityFilter = 'all' | 'moderate-high' | 'high'
 
+// [HOW] Heatmap: each home is weighted by its priority score, so a strong color means many vulnerable people, not just many people.
 /** Each mapped resident weighted by their household VPI ÷ 100. Zero-score households add nothing. */
 export function vulnerabilityPoints(residents: Resident[], filter: VulnerabilityFilter = 'all', asOf = vpiToday()) {
   const points: HeatPoint[] = []

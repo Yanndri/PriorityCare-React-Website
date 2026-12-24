@@ -59,6 +59,7 @@ export function countVulnerable(people: VpiPerson[], asOf = vpiToday()): VpiCoun
   return counts
 }
 
+// [HOW] Priority score (VPI), 0 to 100 for one household: mobility up to 40 + dependents up to 35 + house material up to 25. 70+ is Critical, 40+ is Assisted. Weights were chosen by our team.
 export function vpiBreakdown(counts: Partial<VpiCounts>, houseType?: string | null) {
   const n = (v: unknown) => Math.max(0, Math.trunc(Number(v)) || 0)
   const nonAmb = n(counts.nonAmbulatoryCount), semi = n(counts.semiCount)

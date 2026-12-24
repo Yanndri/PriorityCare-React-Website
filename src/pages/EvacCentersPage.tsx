@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import L from 'leaflet'
-import { MapContainer, Marker, TileLayer } from 'react-leaflet'
+import { MapContainer, Marker } from 'react-leaflet'
+import { MapTiles } from '../components/MapTiles'
+import { useHallMode } from '../lib/hallModeContext'
 import type { EvacuationCenter, EvacuationCenterResident } from '../types/dashboard'
 import { FacilityForm } from '../components/FacilityForm'
 import { FacilityLocationPicker } from '../components/FacilityLocationPicker'
@@ -17,7 +19,7 @@ type EvacCentersPageProps = {
   onReload: () => Promise<void>
   // Set for super admins only: they choose the barangay a new facility belongs to.
   barangayOptions?: { barangay_id: number; barangay_name: string }[]
-  // Barangay in scope, so the location map opens there; null = all of Cordova.
+  // Barangay in scope, so the location map opens there; null = all barangays.
   scopeBarangayId?: number | null
 }
 
@@ -57,7 +59,7 @@ function CenterMiniMap({ lat, lng }: { lat: number; lng: number }) {
   return <div className="ec-minimap">
     <MapContainer key={`${lat},${lng}`} center={[lat, lng]} zoom={16} dragging={false} zoomControl={false} scrollWheelZoom={false}
       doubleClickZoom={false} touchZoom={false} keyboard={false} attributionControl={false} style={{ width: '100%', height: '100%' }}>
-      <TileLayer url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+      <MapTiles />
       <Marker position={[lat, lng]} icon={pinIcon} interactive={false} />
     </MapContainer>
   </div>
@@ -65,6 +67,7 @@ function CenterMiniMap({ lat, lng }: { lat: number; lng: number }) {
 
 export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBarangayId = null }: EvacCentersPageProps) {
   const showOnMap = useShowOnMap()
+  const hall = useHallMode()
   const [query, setQuery] = useState('')
   const [groupFilter, setGroupFilter] = useState<Group | null>(null)
   const [closedOpen, setClosedOpen] = useState(false)
@@ -168,10 +171,10 @@ export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBaran
         {hasMap && <CenterMiniMap lat={c.gpsLat as number} lng={c.gpsLong as number} />}
       </div>
 
-      {!canEdit && <p className="dispatch-muted">View only: managed by {c.barangayName ? `Barangay ${c.barangayName}` : 'the municipal admin'}.</p>}
+      {!canEdit && !hall.on && <p className="dispatch-muted">View only: managed by {c.barangayName ? `Barangay ${c.barangayName}` : 'the municipal admin'}.</p>}
       {g !== 'closed' && (g === 'full'
         ? <p className="op-next-note">This center is full. Check people in at another center.</p>
-        : <button type="button" className="op-next" onClick={() => setPanel('walkin')}>+ Check in people (walk-in)</button>)}
+        : !hall.on && <button type="button" className="op-next" onClick={() => setPanel('walkin')}>+ Check in people (walk-in)</button>)}
       {canEdit && <div className="op-small">
         <button type="button" className="secondary-button" onClick={() => setPanel('edit')}>Edit details</button>
         {g !== 'closed' && c.occupied > 0 && <button type="button" className="secondary-button" disabled={busy} onClick={() => void wentHome(c)}>Everyone went home</button>}
@@ -180,10 +183,14 @@ export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBaran
 
       {g !== 'closed' && <section className="ec-people" aria-label="People staying here">
         <div className="ec-people-head">
-          <strong>People staying here ({headcount(people)})</strong>
+          <strong>People staying here ({Math.max(c.occupied, headcount(people))})</strong>
           {people.length > 0 && <input type="search" placeholder="Search by name or barangay…" aria-label="Search people in this center" value={peopleQuery} onChange={(e) => setPeopleQuery(e.target.value)} />}
         </div>
-        {people.length === 0 ? <p className="dispatch-muted op-empty">No one is checked in here yet.</p>
+        {c.occupied > headcount(people) && <p className="dispatch-muted">
+          {people.length ? `${c.occupied - headcount(people)} more` : `${c.occupied} ${c.occupied === 1 ? 'person' : 'people'}`}{' '}
+          {hall.on ? 'counted by the website before the internet went. Their names show when it is back.'
+            : 'from other barangays. Only their own barangay sees their names.'}</p>}
+        {people.length === 0 ? (c.occupied > 0 ? null : <p className="dispatch-muted op-empty">No one is checked in here yet.</p>)
           : listed.length === 0 ? <p className="dispatch-muted op-empty">No one here matches "{peopleQuery.trim()}".</p>
           : <div className="ec-table-wrap"><table className="ec-table">
             <thead><tr><th>Name</th><th>From</th><th>How they came</th><th>Since</th>{canEdit && <th><span className="visually-hidden">Actions</span></th>}</tr></thead>
@@ -204,7 +211,9 @@ export function EvacCentersPage({ centers, onReload, barangayOptions, scopeBaran
       <div className="dispatch-head">
         <div><h3>Evacuation centers</h3>
           <p className="dispatch-muted">People are sent to the nearest open center with space. Choose a center to see who is staying there.</p></div>
-        <div className="ticket-actions"><button type="button" className="primary-button" onClick={() => setPanel('add')}>+ Add a center</button></div>
+        {hall.on
+          ? <p className="dispatch-muted">Hall mode: centers are view only. Adding or changing a center needs internet; check people in from Operation.</p>
+          : <div className="ticket-actions"><button type="button" className="primary-button" onClick={() => setPanel('add')}>+ Add a center</button></div>}
       </div>
       <div className="op-toolbar">
         <input type="search" className="op-search" placeholder="Find a center or a person staying in one…" aria-label="Find a center or a person" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -264,7 +273,7 @@ function WalkInPanel({ center, centers, fallbackBarangays, onClose, onDone }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
-    // Walk-ins can come from any barangay of Cordova.
+    // Walk-ins can come from any covered barangay.
     let cancelled = false
     supabase.from('barangays').select('barangay_id, barangay_name').order('barangay_name')
       .then(({ data }) => { if (!cancelled && data?.length) setBarangays(data as { barangay_id: number; barangay_name: string }[]) })
@@ -279,7 +288,7 @@ function WalkInPanel({ center, centers, fallbackBarangays, onClose, onDone }: {
     event.preventDefault()
     if (center.id == null) return
     if (!names.length) { setError('Type the name of at least one person.'); return }
-    if (!from) { setError('Choose where they are from, or "Outside Cordova / not sure".'); return }
+    if (!from) { setError('Choose where they are from, or "Outside our barangays / not sure".'); return }
     setBusy(true); setError('')
     const failed: string[] = []
     let firstError = ''
@@ -316,7 +325,7 @@ function WalkInPanel({ center, centers, fallbackBarangays, onClose, onDone }: {
       <fieldset disabled={busy} className="ec-fieldset">
         <legend>Where are they from?</legend>
         <div className="ec-chips">
-          {[...barangays.map((b) => ({ id: String(b.barangay_id), name: b.barangay_name })), { id: OUTSIDE, name: 'Outside Cordova / not sure' }].map((b) =>
+          {[...barangays.map((b) => ({ id: String(b.barangay_id), name: b.barangay_name })), { id: OUTSIDE, name: 'Outside our barangays / not sure' }].map((b) =>
             <button key={b.id} type="button" className={`ec-chip${from === b.id ? ' is-on' : ''}`} aria-pressed={from === b.id} onClick={() => setFrom(b.id)}>{b.name}</button>)}
         </div>
         <label>Sitio or landmark (optional)<input maxLength={100} value={sitio} onChange={(e) => setSitio(e.target.value)} /></label>

@@ -11,6 +11,7 @@ export type DemandStatus = 'Over' | 'Tight' | 'Enough' | 'No capacity set'
 
 const isOpen = (c: EvacuationCenter) => c.status.toLowerCase() !== 'closed' && !c.closedAt
 
+// [HOW] Data mining: will a center be too full? Every household is counted at its nearest open center. Over = above 100% of capacity, Tight = 80% and up.
 export function centerDemand(residents: Resident[], centers: EvacuationCenter[]) {
   const open = centers.filter((c) => isOpen(c) && Number.isFinite(Number(c.gpsLat)) && Number.isFinite(Number(c.gpsLong)) && c.gpsLat != null && c.gpsLong != null)
   const rows = new Map(open.map((c) => [c, { expected: 0, needHelp: 0, households: 0, barangays: new Set<string>() }]))

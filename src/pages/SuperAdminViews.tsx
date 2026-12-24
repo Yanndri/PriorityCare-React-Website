@@ -1,6 +1,7 @@
 import { SidePanel } from '../components/SidePanel'
 import { useState } from 'react'
 import { CreateAdminForm } from '../components/CreateAdminForm'
+import { MunicipalAdminsSection } from '../components/MunicipalAdminsSection'
 import { resetLogin } from '../api/residentProfileApi'
 import {
   updateAdminAccount,
@@ -297,6 +298,8 @@ export function SuperAdminAdminAccounts({
           </table>
         </div>
       </section>
+      {/* [MUNICIPAL-ADMIN] one admin per town (sees only that town's barangays) */}
+      <MunicipalAdminsSection />
     </>
   )
 }

@@ -72,6 +72,7 @@ export function ageAt(birthdate: string | null, end: string) {
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== birthdate) return null
   return Number(day.slice(0, 4)) - Number(birthdate.slice(0, 4)) - (day.slice(5) < birthdate.slice(5) ? 1 : 0)
 }
+// [HOW] Situation report (RDANA, 24 or 48 hours): counted from the saved records. It is a draft for staff to review, not an official form.
 export function buildRdanaSummary(data: RdanaData, context = '') {
   const residents = unique(data.residents, (row) => row.uid)
   const ages = residents.map((row) => ageAt(row.birthdate, data.window.end))

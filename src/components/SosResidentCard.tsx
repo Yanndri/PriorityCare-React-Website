@@ -14,7 +14,7 @@ const AGE: Record<string, string> = { infant: 'infant', child: 'child', adult: '
 
 type Extra = { contact: string | null; photoUrl: string | null }
 
-export function SosResidentCard({ residentUid, resident, headcount, note, visitingFrom, sentFrom, withMembers, outsideCordova = false }: {
+export function SosResidentCard({ residentUid, resident, headcount, note, visitingFrom, sentFrom, withMembers, outsideCoverage = false }: {
   residentUid: string
   resident?: Resident
   headcount?: number | null
@@ -22,8 +22,8 @@ export function SosResidentCard({ residentUid, resident, headcount, note, visiti
   visitingFrom?: string | null
   sentFrom?: string | null
   withMembers?: string[] | null
-  /** The phone sent the SOS from outside Cordova. */
-  outsideCordova?: boolean
+  /** The phone sent the SOS from outside the covered barangays. */
+  outsideCoverage?: boolean
 }) {
   const [extra, setExtra] = useState<Extra>({ contact: null, photoUrl: null })
   useEffect(() => {
@@ -54,10 +54,10 @@ export function SosResidentCard({ residentUid, resident, headcount, note, visiti
   return (
     <div className="sos-resident wide">
       <div className="sos-resident-main">
-        {outsideCordova && <p className="sos-visiting sos-outside"><strong>Outside Cordova:</strong> the phone sent this SOS from outside the
-          municipality, so it was filed under the resident's home barangay. Call the MDRRMO of the town where they are, then record
+        {outsideCoverage && <p className="sos-visiting sos-outside"><strong>Outside coverage area:</strong> the phone sent this SOS from outside the
+          barangays this system covers, so it was filed under the resident's home barangay. Call the MDRRMO of the town where they are, then record
           what was arranged on this ticket.</p>}
-        {visitingFrom && !outsideCordova && <p className="sos-visiting"><strong>Visiting:</strong> registered in Brgy. {visitingFrom}, but the phone sent this SOS
+        {visitingFrom && !outsideCoverage && <p className="sos-visiting"><strong>Visiting:</strong> registered in Brgy. {visitingFrom}, but the phone sent this SOS
           from {sentFrom ? `Brgy. ${sentFrom}` : 'another barangay'}. Their household below may not be with them, so go by "People" and what the resident says.</p>}
         <p className="sos-note"><strong>Resident says:</strong>{' '}
           {note ? `"${note}"` : <em className="dispatch-muted">No details given with this SOS.</em>}</p>

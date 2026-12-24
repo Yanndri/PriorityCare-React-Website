@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import L from 'leaflet'
-import { CircleMarker, MapContainer, Marker, TileLayer, Tooltip, useMapEvents } from 'react-leaflet'
+import { CircleMarker, MapContainer, Marker, Tooltip, useMapEvents } from 'react-leaflet'
+import { MapTiles } from './MapTiles'
 import type { EvacuationCenter } from '../types/dashboard'
-import { useBarangayView, CORDOVA_MAP_LIMITS } from '../lib/barangayCenters'
+import { useBarangayView, COVERAGE_MAP_LIMITS } from '../lib/barangayCenters'
 import { MapFocus } from './MapFocus'
-import { isInCordova, OUTSIDE_CORDOVA, useBarangayBorders } from '../utils/barangayBorders'
+import { isInCoverage, OUTSIDE_COVERAGE, useBarangayBorders } from '../utils/barangayBorders'
 
 // Map picker for registering an evacuation facility: drag the pin (or click
 // the map) to set the GPS coordinates. Existing facilities are shown for
@@ -22,7 +23,7 @@ type Props = {
   latitude: string
   longitude: string
   centers: EvacuationCenter[]
-  // Barangay to open the map on; null = all of Cordova.
+  // Barangay to open the map on; null = all barangays.
   focusBarangayId?: number | null
   disabled?: boolean
   onChange: (latitude: string, longitude: string) => void
@@ -58,9 +59,9 @@ export function FacilityLocationPicker({ latitude, longitude, centers, focusBara
   const point = toPoint(latitude, longitude)
   const borders = useBarangayBorders()
   const [outside, setOutside] = useState(false)
-  // Only spots inside Cordova are accepted.
+  // Only spots inside a covered barangay are accepted.
   const place = (lat: number, lng: number) => {
-    const ok = isInCordova(lat, lng, borders)
+    const ok = isInCoverage(lat, lng, borders)
     setOutside(!ok)
     if (ok) onChange(format(lat), format(lng))
   }
@@ -76,7 +77,7 @@ export function FacilityLocationPicker({ latitude, longitude, centers, focusBara
     dragend(event: L.LeafletEvent) {
       const marker = event.target as L.Marker
       const position = marker.getLatLng()
-      const ok = isInCordova(position.lat, position.lng, borders)
+      const ok = isInCoverage(position.lat, position.lng, borders)
       setOutside(!ok)
       if (ok) onChange(format(position.lat), format(position.lng))
       else if (point) marker.setLatLng(point)
@@ -90,10 +91,10 @@ export function FacilityLocationPicker({ latitude, longitude, centers, focusBara
           ? 'Drag the pin to adjust the location, or click the map to move it.'
           : `Click the map, or drag the pin, to set the ${subject} location.`}
       </p>
-      {outside && <p className="facility-picker-hint" role="alert">{OUTSIDE_CORDOVA}</p>}
+      {outside && <p className="facility-picker-hint" role="alert">{OUTSIDE_COVERAGE}</p>}
       <div className="facility-picker-map">
-        <MapContainer {...CORDOVA_MAP_LIMITS} center={point ?? view.center} zoom={view.zoom} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
-          <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+        <MapContainer {...COVERAGE_MAP_LIMITS} center={point ?? view.center} zoom={view.zoom} scrollWheelZoom style={{ width: '100%', height: '100%' }}>
+          <MapTiles />
           <MapFocus center={view.center} zoom={view.zoom} />
           <ClickToPlace disabled={disabled} onPlace={place} />
           {existing.map((center) => (

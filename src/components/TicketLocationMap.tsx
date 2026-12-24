@@ -1,7 +1,11 @@
 import { useEffect } from 'react'
 import L from 'leaflet'
-import { CircleMarker, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet'
-import { CORDOVA_CENTER, CORDOVA_MAP_LIMITS, MUNICIPAL_ZOOM, inCordovaBox } from '../lib/barangayCenters'
+import { CircleMarker, MapContainer, Marker, Tooltip, useMap, useMapEvents } from 'react-leaflet'
+import { MapTiles } from './MapTiles'
+import { DEFAULT_CENTER, COVERAGE_MAP_LIMITS, MUNICIPAL_ZOOM, inCoverageBox } from '../lib/barangayCenters'
+import { DisasterEventMarkers } from './DisasterEventMarkers'
+import { HazardPinsLayer } from './HazardPinsLayer'
+import { useHallMode } from '../lib/hallModeContext'
 
 // Where the unit should go, on a map.
 // - From an SOS with a location: the SOS pin is fixed and the map does not move. It frames the
@@ -44,19 +48,20 @@ function KeepInView({ point }: { point: [number, number] | null }) {
 }
 
 export function TicketLocationMap({ latitude, longitude, home, fixed = false, onChange }: Props) {
+  const hall = useHallMode().on // offline: no disasters or hazard reports to show, only the hall's saved streets
   const lat = toNum(latitude)
   const lng = toNum(longitude)
   const point: [number, number] | null = Number.isFinite(lat) && Number.isFinite(lng) ? [lat, lng] : null
   const locked = fixed && point !== null
   const away = point && home ? L.latLng(point).distanceTo(L.latLng(home.lat, home.lng)) : null
-  const place = (a: number, b: number) => { if (inCordovaBox(a, b)) onChange(a.toFixed(6), b.toFixed(6)) }
+  const place = (a: number, b: number) => { if (inCoverageBox(a, b)) onChange(a.toFixed(6), b.toFixed(6)) }
 
   // Starting view: close on the SOS (street level). The home is framed in too only when it is
   // nearby (under 1 km); farther away, the legend gives the distance instead.
   const frame = locked && home && away != null && away > 50 && away < 1000 ? L.latLngBounds([point, [home.lat, home.lng]]) : null
   const view = frame
     ? { bounds: frame, boundsOptions: { padding: [40, 40] as [number, number], maxZoom: 17 } }
-    : { center: point ?? (home ? [home.lat, home.lng] as [number, number] : CORDOVA_CENTER), zoom: point || home ? 16 : MUNICIPAL_ZOOM }
+    : { center: point ?? (home ? [home.lat, home.lng] as [number, number] : DEFAULT_CENTER), zoom: point || home ? 16 : MUNICIPAL_ZOOM }
   const still = locked
     ? { dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, boxZoom: false, keyboard: false, zoomControl: false }
     : { scrollWheelZoom: true }
@@ -71,10 +76,13 @@ export function TicketLocationMap({ latitude, longitude, home, fixed = false, on
       </p>
       <div className="ticket-map-frame">
         {/* Remount when a different SOS opens, so the fixed view frames the new one. */}
-        {/* A fixed SOS view has no Cordova limits, so an SOS sent from just outside still shows. */}
-        <MapContainer key={locked ? `${latitude},${longitude}` : 'pick'} {...(locked ? {} : CORDOVA_MAP_LIMITS)} {...view} {...still}
+        {/* A fixed SOS view has no map limits, so an SOS sent from just outside still shows. */}
+        <MapContainer key={locked ? `${latitude},${longitude}` : 'pick'} {...(locked ? {} : COVERAGE_MAP_LIMITS)} {...view} {...still}
           style={{ width: '100%', height: '100%' }}>
-          <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+          <MapTiles />
+          {/* Same layers as the Geo Map: active disasters and open hazard reports, for context. */}
+          {!hall && <DisasterEventMarkers />}
+          {!hall && <HazardPinsLayer />}
           {!locked && <ClickToPlace onPlace={place} />}
           {!locked && <KeepInView point={point} />}
           {home && (
@@ -94,6 +102,7 @@ export function TicketLocationMap({ latitude, longitude, home, fixed = false, on
       <p className="facility-picker-legend">
         {point && <span><i className="legend-sos" /> {fixed ? 'SOS location' : 'Go here'}</span>}
         {home && <span><i className="legend-home" /> Registered home{away != null && away > 50 ? ` (${away >= 1000 ? `${(away / 1000).toFixed(1)} km` : `${Math.round(away)} m`} from the ${fixed ? 'SOS' : 'pin'})` : ''}</span>}
+        {!hall && <span className="dispatch-muted">Large circles: active disasters. Yellow dots: hazard reports (solid red edge = confirmed).</span>}
         {point && <span className="dispatch-muted">{point[0].toFixed(5)}, {point[1].toFixed(5)}</span>}
       </p>
     </div>

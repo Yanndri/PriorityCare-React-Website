@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { inCordovaBox } from '../lib/barangayCenters'
+import { inCoverageBox } from '../lib/barangayCenters'
 
 // Barangay borders of Cordova (the same cadastral file the app uses, in
 // public/cordova-barangays.json) and a point-in-polygon test, so the map
@@ -44,6 +44,7 @@ export const sameName = (a?: string | null, b?: string | null) =>
 
 // Ray casting: count how many edges a line going right from the point crosses.
 // Odd = inside.
+// [HOW] Which barangay is this pin in? Point-in-polygon (ray casting) against the barangay borders.
 function insideRing(lat: number, lng: number, ring: Ring): boolean {
   let inside = false
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -68,8 +69,8 @@ export function isInsideBarangay(lat: number, lng: number, border: BarangayBorde
 }
 
 // Inside any Cordova barangay. Before the borders load, a rough box is used.
-export function isInCordova(lat: number, lng: number, borders: BarangayBorder[]): boolean {
-  return borders.length ? borders.some((b) => isInsideBarangay(lat, lng, b)) : inCordovaBox(lat, lng)
+export function isInCoverage(lat: number, lng: number, borders: BarangayBorder[]): boolean {
+  return borders.length ? borders.some((b) => isInsideBarangay(lat, lng, b)) : inCoverageBox(lat, lng)
 }
 
-export const OUTSIDE_CORDOVA = 'That spot is outside Cordova. Pick a place inside the municipality.'
+export const OUTSIDE_COVERAGE = 'That spot is outside the barangays this system covers. Pick a place inside a covered barangay.'

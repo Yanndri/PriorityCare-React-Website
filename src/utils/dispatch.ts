@@ -102,6 +102,7 @@ export function columnOf(s: TicketStatus): BoardColumn {
 
 export const EQUIPMENT_OPTIONS = ['Stretcher / spineboard', 'Wheelchair', 'Boat', 'Life vests', 'First aid kit', 'Infant kit', 'Rope / harness']
 
+// [HOW] Ticket priority: Critical score or SOS level 3 = critical, Assisted score or SOS level 2 = high, the rest = normal. Only a suggestion, staff decide.
 /**
  * Suggested priority and equipment for a resident. Priority: SOS level 3, or a Critical household VPI → critical;
  * SOS level 2 or Assisted VPI → high; otherwise normal. Equipment comes from the editable equipment
@@ -122,6 +123,7 @@ export function suggestForResident(resident: Resident | undefined, sosLevel: num
   return { priority, equipment: needs.map(n => n.equipment), equipmentReasons: needs, reasons }
 }
 
+// [HOW] Which team to send: active teams, first the ones with the needed equipment, then the ones with the fewest open tickets. Staff pick.
 /** Units sorted for a ticket: active first, those whose capabilities cover the needed equipment first, then least busy. */
 export function rankUnits(units: RescueUnit[], equipment: string[]) {
   const norm = (s: string) => s.toLowerCase()

@@ -13,6 +13,7 @@ let channelSeq = 0
 
 // Calls onChange (debounced) when any of the topics changes, e.g. an SOS from the app or a rescuer
 // moving a ticket. Pass the page's own load function; the latest one is always used.
+// [HOW] Real-time updates (Supabase Realtime, WebSocket): the database only says "something changed", then the page loads what this login may see.
 export function useLiveSignal(topics: LiveTopic[], onChange: (topic: LiveTopic) => void, enabled = true) {
   const handler = useRef(onChange)
   useEffect(() => {

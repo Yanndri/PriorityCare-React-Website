@@ -7,7 +7,12 @@
 //   POST  .../api/super-admin/rescuers         create an accredited responder
 //   PATCH .../api/super-admin/rescuers/:uid    suspend / reactivate / renew accreditation / edit details
 //   GET   .../api/super-admin/check            authorization test
-// Every route requires a signed-in, active super_admin.
+//   GET   .../api/super-admin/municipal-admins      municipal admins + towns  [MUNICIPAL-ADMIN]
+//   POST  .../api/super-admin/municipal-admins      create a municipal admin for one town
+//   PATCH .../api/super-admin/municipal-admins/:uid suspend / reactivate
+// Every route requires a signed-in, active super_admin. [MUNICIPAL-ADMIN] A municipal admin
+// (super_admin with assigned_municipality_id, Dec 2026) may only manage responders in their own
+// town; admin and municipal admin accounts are for the system Super Admin only.
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
 const cors = {
@@ -30,7 +35,7 @@ const ADMIN_COLUMNS = 'uid, email, f_name, l_name, account_status, assigned_bara
 const bytes = (s: string) => new TextEncoder().encode(s).length
 
 type Body = Record<string, unknown>
-type Me = { id: string; email?: string }
+type Me = { id: string; email?: string; townId: number | null }
 
 async function requireSuperAdmin(req: Request): Promise<Me | Response> {
   const header = req.headers.get('authorization') ?? ''
@@ -39,18 +44,20 @@ async function requireSuperAdmin(req: Request): Promise<Me | Response> {
   const { data, error } = await admin.auth.getUser(token)
   if (error || !data.user) return json(401, { message: 'Invalid or expired session. Please sign in again.' })
   const { data: profile, error: profileError } = await admin.from('users')
-    .select('uid, role, account_status').eq('uid', data.user.id).maybeSingle()
+    .select('uid, role, account_status, assigned_municipality_id').eq('uid', data.user.id).maybeSingle()
   if (profileError) return json(500, { message: 'Unable to verify account permissions.' })
   if (!profile || profile.role !== 'super_admin' || profile.account_status !== 'active') {
     return json(403, { message: 'Active Super Admin access required.' })
   }
-  return { id: data.user.id, email: data.user.email }
+  return { id: data.user.id, email: data.user.email, townId: profile.assigned_municipality_id ?? null }
 }
 
 // Shared checks for an admin or responder account. Returns an error message or the clean values.
 // withPassword=false is used when editing the details of an existing account.
-function checkPerson(b: Body, withPassword = true) {
-  const { email, f_name, m_name, l_name, contact_no, assigned_barangay_id } = b
+// needBarangay=false is used for municipal admins (they get a town instead of a barangay).
+function checkPerson(b: Body, withPassword = true, needBarangay = true) {
+  const { email, f_name, m_name, l_name, contact_no } = b
+  const assigned_barangay_id = needBarangay ? b.assigned_barangay_id : 1
   const password = withPassword ? b.password : ''
   if (typeof email !== 'string' || typeof password !== 'string' || typeof f_name !== 'string' ||
       typeof l_name !== 'string' || typeof contact_no !== 'string' || !email.trim() || (withPassword && !password) ||
@@ -361,6 +368,84 @@ async function updateRescuer(me: Me, uidRaw: string, b: Body) {
   return json(200, { message: 'Responder updated.' })
 }
 
+// ---------- [MUNICIPAL-ADMIN] municipal admins (one town each) ----------
+const MUNI_COLUMNS = 'uid, email, f_name, l_name, contact_no, account_status, assigned_municipality_id'
+
+async function listMunicipalAdmins() {
+  const [admins, towns] = await Promise.all([
+    admin.from('users').select(MUNI_COLUMNS).eq('role', 'super_admin').not('assigned_municipality_id', 'is', null).order('email'),
+    admin.from('municipalities').select('municipality_id, municipality_name').order('municipality_name'),
+  ])
+  if (admins.error || towns.error) return json(500, { message: 'Unable to load municipal admins.' })
+  return json(200, { municipal_admins: admins.data ?? [], municipalities: towns.data ?? [] })
+}
+
+async function createMunicipalAdmin(b: Body) {
+  const p = checkPerson(b, true, false)
+  if ('error' in p) return json(400, { message: p.error })
+  const townId = Number(b.municipality_id)
+  if (!Number.isSafeInteger(townId) || townId <= 0) return json(400, { message: 'Please select a town.' })
+  const town = await admin.from('municipalities').select('municipality_id').eq('municipality_id', townId).maybeSingle()
+  if (town.error) return json(500, { message: 'Unable to verify the town.' })
+  if (!town.data) return json(400, { message: 'The selected town does not exist.' })
+  const byEmail = await admin.from('users').select('uid').eq('email', p.email).maybeSingle()
+  if (byEmail.error) return json(500, { message: 'Unable to verify the email address.' })
+  if (byEmail.data) return json(409, { message: 'An account with this email already exists.' })
+  const byContact = await admin.from('users').select('uid').eq('contact_no', p.contact_no).maybeSingle()
+  if (byContact.error) return json(500, { message: 'Unable to verify the contact number.' })
+  if (byContact.data) return json(409, { message: 'An account with this contact number already exists.' })
+
+  const { data: auth, error: authError } = await admin.auth.admin.createUser({ email: p.email, password: p.password, email_confirm: true })
+  if (authError || !auth.user) {
+    if (authError?.code === 'email_exists') return json(409, { message: 'An account with this email already exists.' })
+    return json(400, { message: authError?.message || 'Unable to create the Auth account.' })
+  }
+  const { data: profile, error: profileError } = await admin.from('users').insert({
+    uid: auth.user.id, role: 'super_admin', email: p.email, f_name: p.f_name, m_name: p.m_name, l_name: p.l_name,
+    contact_no: p.contact_no, assigned_barangay_id: null, assigned_municipality_id: townId, account_status: 'active', is_verified: true,
+  }).select(MUNI_COLUMNS).single()
+  if (profileError) {
+    await admin.auth.admin.deleteUser(auth.user.id)
+    if (profileError.code === '23505') return json(409, { message: 'An account with this email or contact number already exists.' })
+    return json(500, { message: 'The municipal admin could not be created.' })
+  }
+  return json(201, { message: 'Municipal admin created.', municipal_admin: profile })
+}
+
+async function updateMunicipalAdmin(me: Me, uidRaw: string, b: Body) {
+  const uid = uidRaw.trim().toLowerCase()
+  if (!UUID.test(uid)) return json(400, { message: 'Invalid account ID.' })
+  if (uid === me.id.toLowerCase()) return json(400, { message: 'You cannot change your own account here.' })
+  if (b.account_status !== 'active' && b.account_status !== 'suspended') {
+    return json(400, { message: "Status must be 'active' or 'suspended'." })
+  }
+  const { data: target, error } = await admin.from('users').select('uid, role, account_status, assigned_municipality_id').eq('uid', uid).maybeSingle()
+  if (error) return json(500, { message: 'Unable to load the account.' })
+  if (!target || target.role !== 'super_admin' || target.assigned_municipality_id == null) {
+    return json(404, { message: 'Municipal admin not found.' })
+  }
+  const { data: updated, error: updateError } = await admin.from('users').update({ account_status: b.account_status })
+    .eq('uid', uid).select(MUNI_COLUMNS).single()
+  if (updateError || !updated) return json(500, { message: 'Unable to update the account.' })
+  const { error: banError } = await admin.auth.admin.updateUserById(uid, {
+    ban_duration: b.account_status === 'suspended' ? SUSPENDED_BAN : 'none',
+  })
+  if (banError) {
+    await admin.from('users').update({ account_status: target.account_status }).eq('uid', uid)
+    return json(500, { message: 'Unable to update sign-in access. No change was saved.' })
+  }
+  return json(200, { message: b.account_status === 'suspended' ? 'Municipal admin suspended.' : 'Municipal admin reactivated.', municipal_admin: updated })
+}
+
+// [MUNICIPAL-ADMIN] A municipal admin only touches responders whose barangay is in their town.
+async function outsideMyTown(me: Me, barangayId: number | null | undefined): Promise<Response | null> {
+  if (me.townId == null) return null
+  if (barangayId == null) return json(403, { message: 'You can only manage responders in your own town.' })
+  const { data, error } = await admin.from('barangays').select('municipality_id').eq('barangay_id', barangayId).maybeSingle()
+  if (error) return json(500, { message: 'Unable to verify the barangay.' })
+  return data?.municipality_id === me.townId ? null : json(403, { message: 'You can only manage responders in your own town.' })
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
   try {
@@ -377,6 +462,21 @@ Deno.serve(async (req) => {
     }
     const one = (prefix: string) => route.startsWith(prefix + '/') ? decodeURIComponent(route.slice(prefix.length + 1)) : null
 
+    // [MUNICIPAL-ADMIN] Accounts of admins are for the system Super Admin only.
+    if (me.townId != null && !route.startsWith('/rescuers') && route !== '/check') {
+      return json(403, { message: 'Only the system Super Admin can manage admin accounts.' })
+    }
+    if (me.townId != null && route.startsWith('/rescuers')) {
+      if (req.method === 'POST') {
+        const blocked = await outsideMyTown(me, Number(body.assigned_barangay_id))
+        if (blocked) return blocked
+      } else {
+        const { data: t } = await admin.from('users').select('assigned_barangay_id').eq('uid', String(one('/rescuers') ?? '').toLowerCase()).maybeSingle()
+        const blocked = await outsideMyTown(me, t?.assigned_barangay_id)
+          ?? (body.details && typeof body.details === 'object' ? await outsideMyTown(me, Number((body.details as Body).assigned_barangay_id)) : null)
+        if (blocked) return blocked
+      }
+    }
     if (req.method === 'GET' && route === '/dashboard') return await dashboard()
     if (req.method === 'GET' && route === '/check') {
       return json(200, { message: 'Super Admin authorization successful.', userId: me.id, email: me.email })
@@ -385,6 +485,9 @@ Deno.serve(async (req) => {
     if (req.method === 'PATCH' && one('/admins')) return await updateAdmin(me, one('/admins')!, body)
     if (req.method === 'POST' && route === '/rescuers') return await createRescuer(me, body)
     if (req.method === 'PATCH' && one('/rescuers')) return await updateRescuer(me, one('/rescuers')!, body)
+    if (req.method === 'GET' && route === '/municipal-admins') return await listMunicipalAdmins()
+    if (req.method === 'POST' && route === '/municipal-admins') return await createMunicipalAdmin(body)
+    if (req.method === 'PATCH' && one('/municipal-admins')) return await updateMunicipalAdmin(me, one('/municipal-admins')!, body)
     return json(404, { message: 'Not found.' })
   } catch (error) {
     console.error('super-admin failed:', error instanceof Error ? error.message : error)

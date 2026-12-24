@@ -240,6 +240,57 @@ export async function updateAdminAccount(
   )
 }
 
+// ---------- [MUNICIPAL-ADMIN] Municipal admins (one town each, Dec 2026) ----------
+// A municipal admin is a super_admin account tied to one town (users.assigned_municipality_id):
+// it sees only that town's barangays. Only the system Super Admin can create them.
+
+export type Municipality = { municipality_id: number; municipality_name: string }
+
+export type MunicipalAdmin = {
+  uid: string
+  email: string
+  f_name: string | null
+  l_name: string | null
+  contact_no: string | null
+  account_status: 'active' | 'suspended'
+  assigned_municipality_id: number
+}
+
+export type CreateMunicipalAdminInput = {
+  email: string
+  password: string
+  f_name: string
+  m_name?: string
+  l_name: string
+  contact_no: string
+  municipality_id: number
+}
+
+export async function listMunicipalAdmins(): Promise<{ municipal_admins: MunicipalAdmin[]; municipalities: Municipality[] }> {
+  const result = await apiRequest<{ municipal_admins?: MunicipalAdmin[]; municipalities?: Municipality[] }>(
+    '/api/super-admin/municipal-admins',
+  )
+  return { municipal_admins: result.municipal_admins ?? [], municipalities: result.municipalities ?? [] }
+}
+
+export async function createMunicipalAdmin(input: CreateMunicipalAdminInput) {
+  if (!Number.isInteger(input.municipality_id) || input.municipality_id <= 0) {
+    throw new Error('Please select a town.')
+  }
+  return apiRequest<{ message?: string; municipal_admin?: MunicipalAdmin }>('/api/super-admin/municipal-admins', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function setMunicipalAdminStatus(uid: string, account_status: 'active' | 'suspended') {
+  if (!UUID_PATTERN.test(uid)) throw new Error('Invalid account ID.')
+  return apiRequest<{ message?: string }>(`/api/super-admin/municipal-admins/${encodeURIComponent(uid)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ account_status }),
+  })
+}
+
 // ---------- Responder (rescuer) accounts ----------
 // Created only by the municipal admin with the volunteer's CDV accreditation
 // (RA 10121 Sec. 13; NDRRMC MC No. 64 s. 2021, amended by MC No. 02 s. 2024).

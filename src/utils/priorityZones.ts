@@ -46,6 +46,7 @@ function seeded(seed: number) {
 const d2 = (a: { x: number; y: number }, b: { x: number; y: number }) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2
 
 // One weighted K-means run with k-means++ starting centers. Returns each point's zone and the SSE.
+// [HOW] Data mining: weighted K-means clustering. Households that need help and live near each other become one zone; a higher priority score pulls the zone center closer.
 function kmeansOnce(pts: Pt[], k: number, rand: () => number) {
   const centers: { x: number; y: number }[] = [pts[Math.floor(rand() * pts.length)]]
   while (centers.length < k) {
@@ -87,6 +88,7 @@ function kmeans(pts: Pt[], k: number) {
   return best
 }
 
+// [HOW] How many zones? Elbow method: keep adding zones until one more improves the error by less than 25%. At most 8. Zone A (most Critical households) is visited first.
 export function priorityZones(residents: Resident[], centers: { name: string; gpsLat?: number; gpsLong?: number; status: string }[]) {
   const households = scoreHouseholds(residents)
     .filter((h): h is Household => h.score >= VPI_ASSISTED_AT && h.lat !== null && h.lng !== null)

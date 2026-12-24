@@ -28,6 +28,7 @@ export const MATCH_KIND_LABELS: Record<MatchKind, string> = {
 const r = (match_kind: MatchKind, match_value: string, equipment: string, note: string): EquipmentRule =>
   ({ match_kind, match_value, equipment, note, is_active: true })
 
+// [HOW] What to bring: fixed rules from mobility, disability, pregnancy and age (cannot walk = stretcher). No medical conditions are recorded.
 /**
  * The one fixed list of equipment rules (user decision 2026-11-14: no editable
  * rules screen). The responder app uses the same equipment names in src/utils/vpi.js.

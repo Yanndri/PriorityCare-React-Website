@@ -139,6 +139,7 @@ export type TimelineFilter = {
   search: string
 }
 
+// [HOW] Activity log (audit trail): who did what and when, collected by the database (get_operational_timeline). Staff can filter and export it, not edit it.
 export function filterTimeline(events: TimelineEvent[], filter: TimelineFilter) {
   const cats = new Set(filter.categories)
   const q = filter.search.trim().toLowerCase()
