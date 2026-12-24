@@ -26,6 +26,7 @@ const SYNC_EVERY_MS = 10_000;
 const SNAPSHOT_EVERY_MS = 5 * 60_000; // copy the barangay's residents down every 5 minutes while online
 const UNLOCK_FOR_MS = 8 * 60 * 60_000; // a staff PIN unlock lasts one 8-hour shift
 const RESCUER_SHIFT_MS = 12 * 60 * 60_000; // a rescuer phone the hall allowed works for 12 hours
+const HALL_CODE_RE = /^[0-9a-f]{32}$/; // [HALL-CODE]
 const TYPES = ['FLOOD', 'FIRE', 'MEDICAL', 'TRAPPED', 'OTHER'];
 const TILES_DIR = path.join(DATA_DIR, 'tiles'); // the barangay's street map, saved for offline use (step 8)
 const TILE_ZOOMS = [13, 14, 15, 16, 17];
@@ -127,6 +128,8 @@ db.exec(`
   -- Rescuers offline (step 1): this barangay's rescue teams and rescuers, from the same copy.
   CREATE TABLE IF NOT EXISTS rescue_teams (unit_id INTEGER PRIMARY KEY, name TEXT, capabilities TEXT, active INTEGER);
   CREATE TABLE IF NOT EXISTS rescuers (uid TEXT PRIMARY KEY, name TEXT, contact TEXT, email TEXT, unit_id INTEGER);
+  -- [HALL-CODE] Each rescuer's secret code, so their phone connects without staff pressing Allow.
+  CREATE TABLE IF NOT EXISTS rescuer_codes (uid TEXT PRIMARY KEY, code TEXT NOT NULL);
   -- Rescuer phones that asked to connect to the hall (step 2). Kept on this laptop only, not in the copy.
   -- The phone keeps a random token; only its hash is stored here.
   CREATE TABLE IF NOT EXISTS rescuer_devices (
@@ -537,6 +540,12 @@ async function downloadSnapshot() {
       others = await sb('/rest/v1/rpc/hub_visitors', { body: { p_hub_id: hub.hub_id, p_key: hub.secret }, timeoutMs: 20000 });
       if (!Array.isArray(others?.residents)) others = null;
     } catch (e) { if (e.status !== 404) othersError = e.message; }
+    // [HALL-CODE] The rescuers' secret codes. If this part fails, the last ones are kept. 404 = the website does not
+    // have hub_rescuer_codes yet: staff press Allow, as before.
+    let codes = null; let codesError = null;
+    try {
+      codes = await sb('/rest/v1/rpc/hub_rescuer_codes', { body: { p_hub_id: hub.hub_id, p_key: hub.secret }, timeoutMs: 20000 });
+    } catch (e) { if (e.status !== 404) codesError = e.message; }
     const b = (v) => (v === null || v === undefined ? null : v ? 1 : 0);
     const n = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
     db.exec('BEGIN');
@@ -585,6 +594,11 @@ async function downloadSnapshot() {
           rr.run(x.uid, x.name || null, x.contact || null, x.email || null, n(x.unit_id), x.barangay_id ?? 0, x.barangay_name || null);
         }
       }
+      if (Array.isArray(codes)) { // [HALL-CODE]
+        db.exec('DELETE FROM rescuer_codes');
+        const c = db.prepare('INSERT OR REPLACE INTO rescuer_codes (uid, code) VALUES (?, ?)');
+        for (const x of codes) if (HALL_CODE_RE.test(String(x.code || ''))) c.run(String(x.uid).toLowerCase(), x.code);
+      }
       setMeta('snapshot_ms', Date.now());
       setMeta('snapshot_barangay', snap.barangay_name || '');
       db.exec('COMMIT');
@@ -592,7 +606,8 @@ async function downloadSnapshot() {
       db.exec('ROLLBACK');
       throw e;
     }
-    state.snapshotError = othersError ? `Copied this barangay, but not the visitors from other barangays (${othersError}). The last list of visitors was kept.` : null;
+    state.snapshotError = othersError ? `Copied this barangay, but not the visitors from other barangays (${othersError}). The last list of visitors was kept.`
+      : codesError ? `Copied everything except the rescuers' hall codes (${codesError}). The last ones were kept.` : null;
     if (!Number(getMeta('tiles_count'))) setTimeout(() => saveMapTiles().catch(() => {}), 1000); // the street map, once
     console.log(`[COPY] ${snap.residents?.length || 0} residents, ${snap.households?.length || 0} households, ${snap.centers?.length || 0} evacuation centers, ${snap.rescuers?.length ?? 0} rescuers saved offline${others ? `, and ${others.residents.length} residents of other barangays` : ''}.`);
   } catch (e) {
@@ -727,8 +742,10 @@ function householdOf(householdId) {
   if (!householdId) return null;
   const h = db.prepare('SELECT * FROM households WHERE household_id = ?').get(householdId);
   const members = db.prepare('SELECT name, relationship, age_group, is_pregnant, mobility, needs FROM household_members WHERE household_id = ? ORDER BY name').all(householdId);
-  return { name: h?.name || null, sitio: h?.sitio || null, floor_level: h?.floor_level || null, members };
+  return { name: h?.name || null, sitio: h?.sitio || null, floor_level: h?.floor_level || null, house_type: h?.house_type || null, members };
 }
+// 60 and up, for the priority score the rescuer app works out (src/lib/hallSos.js there).
+const isSenior = (birthdate) => !!birthdate && Date.now() - new Date(birthdate).getTime() >= 60 * 365.25 * 864e5;
 const householdSize = (household) => (household ? household.members.length + 1 : 1);
 function lookupResident(rep, centers = centersNow()) {
   const res = db.prepare('SELECT * FROM residents WHERE uid = ?').get(rep.uid || '')
@@ -740,7 +757,7 @@ function lookupResident(rep, centers = centersNow()) {
     found: true,
     visitor: isVisitor(res), barangay: res.barangay_name || hub?.barangay_name || null, // [HUB-VISITORS]
     name: res.name, contact: res.contact, verified: !!res.verified, sitio: res.sitio, address: res.address, landmark: res.landmark,
-    mobility: res.mobility, is_pregnant: !!res.is_pregnant, needs: res.needs, emerg_name: res.emerg_name, emerg_no: res.emerg_no,
+    mobility: res.mobility, is_pregnant: !!res.is_pregnant, senior: isSenior(res.birthdate), needs: res.needs, emerg_name: res.emerg_name, emerg_no: res.emerg_no,
     household,
     center: centerFor(res.uid, lat, lng, rep.headcount || householdSize(household), centers), // [CENTER-FULL]
     center_from: rep.lat != null ? 'SOS location' : 'home pin',
@@ -849,9 +866,10 @@ function hallSnapshot() {
 }
 
 // ---------- Rescuer phones: "Connect to hall" (rescuers offline, step 2) ----------
-// A signed-in rescuer's app asks to connect. Their account must be on the copied rescuer list (any
-// barangay, so a team that comes to help can connect too [HUB-VISITORS]), and the hall staff must press Allow on this laptop. The phone then keeps a
-// token that works for one 12-hour shift; staff can remove it at any time.
+// A signed-in rescuer's app connects by itself on the hall WiFi. Their account must be on the copied rescuer
+// list (any barangay, so a team that comes to help can connect too [HUB-VISITORS]), and the phone must prove it
+// is signed in as that rescuer [HALL-CODE]. If it can't (an older app, or no code yet), the staff press Allow.
+// The phone then keeps a token that works for one 12-hour shift; staff can remove it at any time.
 const sha256 = (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function teamOf(unitId) {
@@ -861,8 +879,36 @@ function teamOf(unitId) {
   try { capabilities = JSON.parse(t.capabilities || '[]'); } catch { /* keep empty */ }
   return { ...t, capabilities, active: !!t.active };
 }
-// [HOW] Can a stranger on the hall WiFi pretend to be a rescuer? No: the account must be on the hall's list and staff must press Allow. It lasts 12 hours.
-function connectRescuer({ uid, device }, ip) {
+// [HALL-CODE] The random question. Each one works once, for one minute. The phone answers by scrambling it with its
+// secret code (AES-128); this laptop has the same code in its offline copy and checks the answer. The code itself
+// never goes over the WiFi, so someone listening learns nothing they can use again.
+const questions = new Map(); // question -> expires_ms
+function askQuestion() {
+  const now = Date.now();
+  for (const [q, until] of questions) if (until < now || questions.size > 500) questions.delete(q);
+  const question = crypto.randomBytes(16).toString('hex');
+  questions.set(question, now + 60_000);
+  return { question };
+}
+function provesCode(uid, question, answer) {
+  const until = questions.get(String(question || ''));
+  questions.delete(String(question || ''));
+  const code = db.prepare('SELECT code FROM rescuer_codes WHERE uid = ?').get(String(uid).toLowerCase())?.code;
+  if (!until || until < Date.now() || !code || !HALL_CODE_RE.test(String(answer || ''))) return false;
+  const aes = crypto.createCipheriv('aes-128-ctr', Buffer.from(code, 'hex'), Buffer.from(question, 'hex'));
+  return crypto.timingSafeEqual(Buffer.concat([aes.update(Buffer.alloc(16)), aes.final()]), Buffer.from(answer, 'hex'));
+}
+// Staff pressed Remove or Don't allow on this phone: it can't come back by itself, only through Allow.
+const turnedAway = (uid, device) => ['removed', 'denied'].includes(db.prepare(`SELECT status FROM rescuer_devices
+  WHERE uid = ? AND device IS ? AND status IN ('allowed', 'removed', 'denied') ORDER BY decided_ms DESC LIMIT 1`).get(uid, device)?.status);
+// Allowed for one shift. The same phone's earlier line leaves the list, so each phone is shown once.
+function allowDevice(d, now = Date.now()) {
+  db.prepare("UPDATE rescuer_devices SET status = 'allowed', decided_ms = ?, expires_ms = ? WHERE id = ?").run(now, now + RESCUER_SHIFT_MS, d.id);
+  db.prepare("UPDATE rescuer_devices SET status = 'replaced', decided_ms = ? WHERE uid = ? AND device IS ? AND status = 'allowed' AND id <> ?").run(now, d.uid, d.device, d.id);
+}
+// [HOW] Can a stranger on the hall WiFi pretend to be a rescuer? No: the phone must answer a random question with that rescuer's secret code, which only a signed-in rescuer's phone gets from the website. It lasts 12 hours, and staff can remove a phone.
+// auto = the app did this by itself. Then a phone that can't prove it does not become a request on the hall screen.
+function connectRescuer({ uid, device, question, answer, auto }, ip) {
   if (!UUID_RE.test(String(uid || ''))) throw Object.assign(new Error('Sign in to the app as a rescuer first.'), { status: 400 });
   const r = db.prepare('SELECT * FROM rescuers WHERE uid = ?').get(String(uid).toLowerCase())
     || db.prepare('SELECT * FROM rescuers WHERE lower(uid) = lower(?)').get(String(uid));
@@ -873,6 +919,8 @@ function connectRescuer({ uid, device }, ip) {
   const token = crypto.randomBytes(32).toString('hex');
   const row = { id: crypto.randomUUID(), uid: r.uid, name: r.name, unit_id: r.unit_id, team_name: team?.name || null,
     device: String(device || '').slice(0, 60) || null, requested_ms: Date.now() };
+  const proven = provesCode(r.uid, question, answer) && !turnedAway(row.uid, row.device); // [HALL-CODE]
+  if (auto && !proven) throw Object.assign(new Error('The hall staff must press Allow for this phone. Open Profile and tap Connect to hall.'), { status: 403 });
   db.exec('BEGIN');
   try {
     // One request per rescuer at a time: an older waiting request from them is replaced.
@@ -880,9 +928,10 @@ function connectRescuer({ uid, device }, ip) {
     db.prepare(`INSERT INTO rescuer_devices (id, token_hash, uid, name, unit_id, team_name, device, status, requested_ms, last_seen_ms, from_ip)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`).run(row.id, sha256(token), row.uid, row.name, row.unit_id, row.team_name,
       row.device, row.requested_ms, row.requested_ms, ip || null);
+    if (proven) allowDevice(row);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  console.log(`[RESCUER] ${r.name}${team ? ' (' + team.name + ')' : ''} asks to connect. Allow it on the hall screen.`);
+  console.log(`[RESCUER] ${r.name}${team ? ' (' + team.name + ')' : ''} ${proven ? 'connected. The phone proved it is signed in as this rescuer.' : 'asks to connect. Allow it on the hall screen.'}`);
   return { token, ...deviceView(db.prepare('SELECT * FROM rescuer_devices WHERE id = ?').get(row.id)) };
 }
 function deviceView(d) {
@@ -914,9 +963,7 @@ function decideDevice({ id, action }) {
   const now = Date.now();
   if (action === 'allow') {
     if (d.status !== 'pending') throw Object.assign(new Error('Only a waiting request can be allowed.'), { status: 400 });
-    db.prepare("UPDATE rescuer_devices SET status = 'allowed', decided_ms = ?, expires_ms = ? WHERE id = ?").run(now, now + RESCUER_SHIFT_MS, d.id);
-    // The same phone connected again: its earlier line leaves the list, so each phone is shown once.
-    db.prepare("UPDATE rescuer_devices SET status = 'replaced', decided_ms = ? WHERE uid = ? AND device IS ? AND status = 'allowed' AND id <> ?").run(now, d.uid, d.device, d.id);
+    allowDevice(d, now);
   } else if (action === 'deny' || action === 'remove') {
     db.prepare('UPDATE rescuer_devices SET status = ?, decided_ms = ? WHERE id = ?').run(action === 'deny' ? 'denied' : 'removed', now, d.id);
   } else throw Object.assign(new Error('Unknown action.'), { status: 400 });
@@ -944,6 +991,7 @@ function rescuerSosList(unitId = null, centers = centersNow()) {
       const home = who.found ? db.prepare('SELECT lat, lng FROM residents WHERE uid = ? OR contact_key = ?').get(r.uid || '', contactKey(r.contact) || '') : null;
       return {
         id: r.id, type: r.type, received_ms: r.received_ms, headcount: r.headcount, note: r.note,
+        uid: r.uid || null, alert_id: r.alert_id || null, // the app never rings twice for one SOS (src/lib/hallSos.js)
         name: who.found ? who.name : r.name || 'Resident', contact: r.contact,
         lat: r.lat ?? home?.lat ?? null, lng: r.lng ?? home?.lng ?? null,
         home_lat: home?.lat ?? null, home_lng: home?.lng ?? null,
@@ -952,7 +1000,7 @@ function rescuerSosList(unitId = null, centers = centersNow()) {
         team: teamState(r.id), mine: unitId != null && teamState(r.id)?.unit_id === unitId,
       };
     })
-    .sort((a, b) => a.received_ms - b.received_ms); // oldest waiting first
+    .sort((a, b) => a.received_ms - b.received_ms); // who sent first. The app puts the most vulnerable on top
 }
 // Open centers with their free spaces, full ones last [CENTER-FULL]. The phones and the map get only those with a pin.
 const openCenters = (centers = centersNow()) => centers.filter((c) => !c.closed)
@@ -1484,7 +1532,9 @@ const server = http.createServer(async (req, res) => {
           gave_back: team.gave_back ? { at_ms: team.gave_back.at_ms } : null } : null });
     }
 
-    // A rescuer's app asks to connect to the hall, then checks whether the staff allowed it.
+    // A rescuer's app connects to the hall: it gets a random question, answers it with its secret code
+    // [HALL-CODE], then checks its own status here.
+    if (req.method === 'GET' && url.pathname === '/api/rescuer/question') return send(res, 200, { ok: true, ...askQuestion() });
     if (req.method === 'POST' && url.pathname === '/api/rescuer/connect') {
       return send(res, 200, { ok: true, ...connectRescuer(await readBody(req), req.socket.remoteAddress) });
     }
@@ -1501,7 +1551,7 @@ const server = http.createServer(async (req, res) => {
       const sos = rescuerSosList(d.unit_id, centers);
       return send(res, 200, { ok: true, hub: hub?.name || 'Barangay WiFi hub', barangay: hub?.barangay_name || null,
         online: state.online, me: { name: d.name, team: d.team_name, unit_id: d.unit_id, claims: sos.filter((s) => s.mine).length },
-        sos, centers: rescuerCenters(centers),
+        sos, now_ms: Date.now(), centers: rescuerCenters(centers), // now_ms: the phone's own clock may be wrong
         copy_ms: Number(getMeta('snapshot_ms')) || null, copy_stale: dbInfo().snapshot_stale });
     }
 

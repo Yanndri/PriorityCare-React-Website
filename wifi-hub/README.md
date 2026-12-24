@@ -56,6 +56,8 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
    - `20261223_01_ble_late_upload.sql`: a Bluetooth rescue that uploads late never closes a newer SOS
    - `20261224_02_hub_visitors_and_move.sql`: short details of other barangays' people (`hub_visitors`), their
      check-ins are accepted, and a hub can move to another barangay (`hub_move`)
+   - `20261224_03_rescuer_hall_codes.sql`: a secret hall code per rescuer (`rescuer_hall_codes`), so rescuer
+     phones connect to the hall by themselves (`my_hall_code` for the phone, `hub_rescuer_codes` for the laptop)
 2. **Router.** The SIM is already inside (behind a sealed cover; leave it closed). Power the router on.
    Load the SIM or use a promo in the Globe At Home app when you want the router itself to have
    internet. Use the WiFi name and key printed on the router's label. Do not write the key in this repo.
@@ -94,15 +96,27 @@ The UPS comes later; check that its DC output is 12V and at least 1A before plug
 
 ## Rescuer phones (rescuers offline)
 
-Rescuers use the hall hub too. A rescuer phone must be **allowed by the hall** first:
-1. On the rescuer's phone (signed in as a rescuer, on the hall WiFi): **Profile → Barangay hall WiFi hub**,
-   tap **Find hall**, then **Connect to hall**. It says "Waiting for the hall…".
-2. On the laptop (unlocked with the staff PIN): the **Rescuer phones** card shows the name and team.
-   Press **Allow**. The phone says "Connected to the hall" within 5 seconds. It stays allowed for 12 hours;
-   **Remove** stops it at once. In Hall mode the website shows the same request with **Allow** (Today and
-   Rescue requests).
-Only active rescuer accounts on the laptop's copy can ask. A rescuer from another barangay can ask too: the
-card says "Visitor from Ibabao", and staff still decide with **Allow**.
+Rescuers use the hall hub too, and they **connect by themselves**. There is no button to press, on the phone or
+on the laptop:
+1. **Once, with internet:** the rescuer opens the app signed in, and the laptop does its normal **Download now**.
+   Both then have that rescuer's secret hall code (table `rescuer_hall_codes`).
+2. **At the hall, no internet needed:** the phone joins the hall WiFi and the app is open. Within a few seconds
+   it says "Connected to the hall" (Profile), and the laptop's **Rescuer phones** card lists the name and team.
+   It lasts 12 hours and renews itself.
+
+How the laptop knows it is really that rescuer: it sends a random question, the phone answers it using the code,
+and the laptop works out the same answer. The code itself never goes over the WiFi. Search `[HALL-CODE]`.
+
+Staff can still press **Remove** on the hub screen. It stops at once, and that phone can only come back if the
+rescuer taps **Connect to hall** and staff press **Allow**.
+
+The **Allow** button is also the backup when there is no code yet (older app, or a rescuer added after the last
+download): the rescuer taps **Connect to hall**, and staff press **Allow** on the hub screen, or on the website in
+Hall mode (Today and Rescue requests). Only active rescuer accounts on the laptop's copy can ask. A rescuer from
+another barangay is marked "Visitor from Ibabao".
+
+A new Hall SOS rings the rescuer's siren with the red screen, like Bluetooth. The list shows the most vulnerable
+first (CRITICAL, then ASSISTED, then LOW), and an SOS the team already has stays on top.
 
 Then, on the rescuer's home screen, **🏛️ Hall SOS** (red number = SOS waiting) opens the hall's SOS list.
 Each card has the team buttons, in the same style as the rescue card on the home screen:

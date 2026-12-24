@@ -258,7 +258,7 @@
 
   <section class="card rescuers" id="rscCard" hidden>
     <div class="lockbar">
-      <div><h2>Rescuer phones</h2><p class="meta" id="rscHint">Rescuers tap Connect to hall in their app. Allow only people you recognise.</p></div>
+      <div><h2>Rescuer phones</h2><p class="meta" id="rscHint">Rescuers connect by themselves on this WiFi. If one asks here, allow only people you recognise.</p></div>
     </div>
     <div id="rscList"></div>
   </section>
@@ -560,7 +560,7 @@ function renderCopy(s) {
   if (!s.unlocked) { wasUnlocked = false; $('resList').innerHTML = ''; }
 }
 
-const DEV_STATUS = { pending:'Waiting for you', allowed:'Allowed', denied:'Not allowed', removed:'Removed', expired:'Shift ended' };
+const DEV_STATUS = { pending:'Waiting for you', allowed:'Connected', denied:'Not allowed', removed:'Removed', expired:'Shift ended' };
 function renderRescuers(s) {
   $('rscCard').hidden = !s.hub;
   const waiting = s.rescuers_waiting || 0;
@@ -569,7 +569,7 @@ function renderRescuers(s) {
     $('rscList').innerHTML = waiting ? `<p class="notice info">${waiting} rescuer phone${waiting === 1 ? ' is' : 's are'} waiting to connect.</p>` : '';
     return;
   }
-  $('rscHint').textContent = 'Rescuers tap Connect to hall in their app. Allow only people you recognise. A phone stays allowed for 12 hours.';
+  $('rscHint').textContent = 'Rescuers signed in to the app connect by themselves on this WiFi, for 12 hours. If one asks here, allow only people you recognise.';
   const list = s.rescuer_devices || [];
   $('rscList').innerHTML = list.length ? list.map((d) => `<div class="dev ${esc(d.status)}">
       <div>
@@ -580,7 +580,7 @@ function renderRescuers(s) {
       <div class="dev-btns">${d.status === 'pending'
         ? `<button class="btn sm primary" data-device="${esc(d.id)}" data-act="allow">Allow</button><button class="btn sm danger" data-device="${esc(d.id)}" data-act="deny">Don't allow</button>`
         : d.status === 'allowed' ? `<button class="btn sm danger" data-device="${esc(d.id)}" data-act="remove">Remove</button>` : ''}</div>
-    </div>`).join('') : '<p class="empty">No rescuer phones yet. On a rescuer phone on this WiFi: sign in, open Profile, and tap Connect to hall.</p>';
+    </div>`).join('') : '<p class="empty">No rescuer phones yet. A rescuer signed in to the app connects by itself when the phone is on this WiFi.</p>';
 }
 
 function render(s) {

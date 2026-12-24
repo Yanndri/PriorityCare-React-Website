@@ -1,4 +1,5 @@
 // Hall mode: rescuer phones that tapped Connect to hall and wait for the staff's Allow.
+// Normally empty: rescuers connect by themselves with their hall code [HALL-CODE]. This is for a phone with no code yet, or one that staff removed.
 // The same Allow / Don't allow as on the hub screen (localhost:8787), so staff can stay on the website.
 // [HOW] Allowing a rescuer phone from the website: this asks the hub on this laptop (POST /api/rescuer/decide), so it works with no internet.
 
